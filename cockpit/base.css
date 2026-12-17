@@ -1,0 +1,70 @@
+/* Theme colours and general components; jellyfin.css owns the page layout. */
+/* Every colour is written once; color-scheme picks its light or dark value. Cockpit's own
+   theme choice, a class on the root element, overrides the system setting. */
+:root{color-scheme:light dark;font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--bg:light-dark(#f5f6f8,#151c25);--surface:light-dark(#fff,#1d2732);--surface2:light-dark(#f5f7fa,#25313e);--text:light-dark(#253443,#e7edf3);--muted:light-dark(#627488,#abbac9);--border:light-dark(#d9e1e8,#374656);--accent:light-dark(#2573b8,#7bb9ee);--green:light-dark(#167b55,#78cea6);--amber:light-dark(#a76516,#e0b66b);--red:light-dark(#b84043,#ef8e8f);--success:var(--green);--warning:var(--amber);--error:var(--red)}
+:root.pf-theme-dark,:root.pf-v5-theme-dark,:root.pf-v6-theme-dark,:root.dark{color-scheme:dark}
+:root.pf-theme-light,:root.pf-v5-theme-light,:root.pf-v6-theme-light,:root.light{color-scheme:light}
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+main{--page-top:24px;max-width:1500px;margin:auto;padding:var(--page-top) clamp(14px,3vw,38px) 40px}
+.page-head{display:flex;gap:16px;align-items:center;justify-content:space-between;padding-bottom:18px}
+.page-head>div:first-child{min-width:0}
+.page-head p,.panel-head p{margin:3px 0 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.refresh-controls{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;font-size:12px}
+.refresh-controls button,.page-head>button{flex:none;font-size:14px}
+@media(max-width:700px){main{--page-top:16px;padding:var(--page-top) 12px 28px}.page-head{align-items:flex-start;flex-direction:column;gap:12px}.refresh-controls{width:100%;justify-content:flex-end}.refresh-controls>span{margin-right:auto}}
+.page-head h1{margin:0;font-size:25px}
+/* Keep the page heading visible while scrolling. */
+.sticky-page-head{position:sticky;top:0;z-index:30;background:var(--bg);margin-top:calc(-1 * var(--page-top));padding-top:var(--page-top);display:flow-root}
+button{font:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text);padding:7px 10px;cursor:pointer;white-space:nowrap}
+button:disabled{opacity:.65;cursor:progress}
+button:hover:where(:enabled){border-color:var(--accent)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin:0 0 16px}
+.panel h2{margin:0;font-size:17px}
+@media(max-width:700px){.panel{padding:12px}}
+/* Panel headings, compact KPI rows and segmented controls. */
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.stat-card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:16px}.stat-card span,.stat-card small{display:block;color:var(--muted)}.stat-card strong{display:block;font-size:26px;margin:3px 0}
+/* Inset KPI row: 82px minimum at desktop, grow for wrapped content.
+   66px content track + 2 × 7px padding + 2 × 1px border. */
+.stat-card.metric-row{display:grid;grid-template-columns:repeat(var(--metric-columns,4),minmax(0,1fr));grid-auto-rows:minmax(66px,auto);min-width:0;background:var(--surface2);border-radius:9px;padding:7px 14px}
+.metric-row--three{--metric-columns:3}
+.metric-cell{min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:3px}
+.metric-row .metric-cell>span{font-size:12px;line-height:1.4}
+.metric-row .metric-cell>strong{font-size:20px;line-height:1.2;margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.metric-row .metric-cell>small{font-size:11px;line-height:1.4}
+.metric-cell+.metric-cell{border-left:1px solid var(--border);padding-left:16px;margin-left:16px}
+@media(max-width:600px){
+  .stat-card.metric-row{grid-template-columns:1fr;grid-template-rows:minmax(66px,auto);grid-auto-rows:minmax(91px,auto)}
+  .metric-cell+.metric-cell{border-left:0;border-top:1px solid var(--border);padding:12px 0 0;margin:12px 0 0}
+}
+.scope-control{display:flex;align-items:center;gap:3px;padding:3px;border:1px solid var(--border);border-radius:9px;background:var(--surface2);flex-shrink:0}
+.scope-control button{font-size:12px;padding:6px 12px;border:0;background:transparent;border-radius:6px}
+.scope-control button[aria-pressed="true"]{background:var(--accent);color:var(--surface);font-weight:650}
+.table-wrap{max-width:100%;overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--border);vertical-align:middle}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.035em;font-weight:600;color:var(--muted)}
+td{font-size:13px}
+tbody tr:last-child td{border-bottom:0}
+/* Sortable headers (table-sort.js). The triangle's place is reserved, so sorting never moves a column. */
+[aria-sort]{--sort-mark:"▲";cursor:pointer}
+[aria-sort="descending"]{--sort-mark:"▼"}
+[aria-sort="ascending"],[aria-sort="descending"]{color:var(--text)}
+[aria-sort] button{padding:0;border:0;border-radius:2px;background:none;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;white-space:nowrap}
+[aria-sort] button:hover:enabled{border:0;color:var(--text)}
+[aria-sort] button::after{content:var(--sort-mark);display:inline-block;width:1.4em;font-size:9px;text-align:center;visibility:hidden}
+[aria-sort]:not([aria-sort="none"]) button::after{visibility:visible}
+.muted,footer{color:var(--muted)}
+footer{font-size:12px;margin:3px 0 0;text-align:center;padding-top:16px}
+.notice,.action-feedback{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0 0 16px;font-size:13px;background:var(--surface2);white-space:pre-line;overflow-wrap:anywhere}
+.notice[hidden],.action-feedback[hidden]{display:none}
+.notice.error,.action-feedback.error{border-color:var(--error);color:var(--error)}
+.state-playing,.connection-status.online{color:var(--success)}
+.state-paused{color:var(--warning)}
+.connection-status.offline{color:var(--error)}
+.progress{height:7px;background:var(--surface2);border-radius:100px;overflow:hidden}
+.progress>span{display:block;height:100%;background:var(--accent);border-radius:100px}
+@media(max-width:610px){.scope-control button{padding:6px 8px}}

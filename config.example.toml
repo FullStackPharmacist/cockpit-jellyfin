@@ -1,0 +1,23 @@
+# /etc/cockpit/jellyfin.toml
+# Root-owned settings of the Cockpit Jellyfin page (mode 0600).
+# The installer copies this template on first install and never changes it afterwards.
+# The page reads it when it loads, and says so if a value is invalid.
+
+[server]
+# Jellyfin's HTTP(S) base address, local or remote (no subpath).
+url = "http://127.0.0.1:8096"
+# Permit unencrypted HTTP outside the local loopback interface.
+allow_insecure_connections = false
+# Allow HTTPS connections without validating the server certificate.
+allow_untrusted_certificates = false
+
+[authentication]
+# An administrative API key created in Jellyfin's Dashboard > API Keys.
+# Never commit real keys; Cockpit reads this file with administrator privileges.
+api_key = "REPLACE_WITH_JELLYFIN_API_KEY"
+
+[display]
+# A playback session is considered recent within this many seconds (60–3600).
+active_within_seconds = 300
+# Maximum recent activity items fetched per query (3–30).
+recent_limit = 12

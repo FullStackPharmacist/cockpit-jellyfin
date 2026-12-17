@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "require": { "cockpit": "300" },
+  "tools": {
+    "jellyfin": {
+      "label": "Jellyfin",
+      "path": "index.html",
+      "order": 62
+    }
+  }
+}

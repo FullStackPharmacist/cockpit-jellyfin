@@ -1,0 +1,80 @@
+#!/bin/sh
+# Install, update, check or remove the Jellyfin page of Cockpit.
+# Only the page's own directory is replaced; the configuration is kept.
+set -eu
+umask 022
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+prefix=${COCKPIT_DEPLOY_TEST_ROOT:-}
+package=$prefix/usr/local/share/cockpit/jellyfin
+config=$prefix/etc/cockpit/jellyfin.toml
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+# Install and remove re-run themselves through sudo; test installations never do.
+as_root() {
+  [ -n "$prefix" ] || [ "$(id -u)" -eq 0 ] || exec sudo -- "$here/deploy" "$1"
+}
+
+# Never replace or delete a directory that is not this extension.
+check_package() {
+  [ ! -L "$package" ] || die "$package is a symbolic link"
+  [ ! -e "$package" ] || grep -q '"jellyfin"' "$package/manifest.json" 2>/dev/null ||
+    die "$package is not this extension; move it away first"
+}
+
+install_page() {
+  check_package
+  [ ! -L "$config" ] || die "$config is a symbolic link"
+  mkdir -p "${package%/*}" "${config%/*}"
+  # Copy next to the current version, then swap: a failed copy changes nothing.
+  stage=$(mktemp -d "${package%/*}/.jellyfin.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  cp "$here"/cockpit/* "$stage/"
+  chmod 755 "$stage"
+  chmod 644 "$stage"/*
+  rm -rf "$package"
+  mv "$stage" "$package"
+  if [ ! -e "$config" ]; then
+    (umask 077 && cp "$here/config.example.toml" "$config")
+    echo "Created /etc/cockpit/jellyfin.toml: set the server address and API key there."
+  fi
+  # The file holds an administrator API key: the page refuses anything less strict.
+  chmod 600 "$config"
+  [ -n "$prefix" ] || chown 0:0 "$config"
+  echo "Jellyfin page installed."
+}
+
+remove_page() {
+  check_package
+  rm -rf "$package"
+  echo "Jellyfin page removed. /etc/cockpit/jellyfin.toml, with its API key, is kept."
+}
+
+show_status() {
+  if [ ! -e "$package" ]; then echo "Not installed."
+  elif diff -rq "$here/cockpit" "$package" >/dev/null 2>&1; then echo "Up to date."
+  else echo "Update needed: ./deploy install"
+  fi
+}
+
+run_tests() {
+  [ "$(id -u)" -ne 0 ] || die "Run ./deploy test as your ordinary user, not as root"
+  command -v node >/dev/null || die "Node.js is needed for the tests"
+  failed=0
+  for file in "$here"/tests/test_*; do
+    case $file in *.js) runner=node ;; *) runner=python3 ;; esac
+    if output=$("$runner" "$file" 2>&1); then echo "PASS  ${file##*/}"
+    else echo "FAIL  ${file##*/}"; echo "$output"; failed=1
+    fi
+  done
+  return $failed
+}
+
+case ${1:-} in
+  install) as_root install; install_page ;;
+  remove) as_root remove; remove_page ;;
+  status) show_status ;;
+  test) run_tests ;;
+  *) echo "Usage: ./deploy install|status|remove|test"; [ "${1:-}" = help ] || exit 2 ;;
+esac
