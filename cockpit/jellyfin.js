@@ -122,7 +122,6 @@
     $("playing-count").textContent = `${entries.length} active stream${entries.length === 1 ? "" : "s"}`;
     const cards = entries.map(entry => {
       const card = node("article", "playing-card");
-      card.append(node("div", "art-placeholder", "▶"));
       const details = node("div", "playing-details");
       const heading = node("div", "playing-title-row");
       const title = node("strong", "playing-item-title", entry.item);
