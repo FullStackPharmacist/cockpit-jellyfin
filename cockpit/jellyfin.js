@@ -1,14 +1,17 @@
 "use strict";
-/* Read-mostly Jellyfin dashboard: GETs plus explicit per-device revocation. */
+/* Jellyfin monitoring: GETs, plus two explicit actions: revoke a device, restart the server. */
 (function () {
-  const M = window.JellyfinModel;
+  const M = window.JellyfinModel, H = window.JellyfinHealth;
   const $ = id => document.getElementById(id);
   const state = {config: null, api: null, users: [], sessions: [], perUser: Object.create(null),
-    latest: [], counts: null, activityFilter: "all", selectedUser: null,
-    serverInfo: null, refreshedAt: null, latestError: "", userFailures: [], busy: new Set(),
-    pendingDevices: new Set(), timers: []};
-  // Bound API queries independently of the five-row, scrollbar-free activity viewport.
+    added: [], addedError: "", selectedUser: "", userFailures: 0,
+    serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [],
+    health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
+    addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false};
+  // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
+  const ROWS = 5, TRACKS = 100, EPISODES = 100;
+  const RESTART_TIMEOUT = 120000, RESTART_POLL = 3000;
   const number = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString() : "—";
   function relativeTime(value) {
     const timestamp = M.epoch(value);
@@ -63,7 +66,7 @@
     actionFeedback("");
     renderSessions();
     try {
-      // This is the sole write operation. The empty body is required by cockpit.http.request().
+      // One of the two write operations. The empty body is required by cockpit.http.request().
       await state.api.request({method: "DELETE", path: "/Devices", params: {id}, body: ""});
       await refreshSessions();
       actionFeedback(`Disconnect sent for ${label}. Jellyfin may take time to clear the session.`);
@@ -84,7 +87,7 @@
     const name = server && server.ServerName ? String(server.ServerName) : "Jellyfin server";
     const version = server && server.Version ? `v${server.Version}` : "version unavailable";
     const health = online ? "API healthy" : "API unavailable";
-    const updated = state.refreshedAt ? `Updated ${state.refreshedAt.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}` : "Not updated";
+    const updated = state.refreshedAt ? `Updated ${clock(state.refreshedAt)}` : "Not updated";
     $("server-meta").textContent = `${name} · ${version} · ${health} · ${updated}`;
   }
   function setConnection(label, online) {
@@ -93,13 +96,189 @@
     if (online) state.refreshedAt = new Date();
     renderServerMeta(online);
   }
-  async function refreshServer() {
+  const clock = date => date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  // Server health. Each source is read on its own: one that fails shows as "Could not check".
+  async function refreshHealth() {
+    await locked("health", async () => {
+      if (state.restart === "waiting") return;
+      const since = new Date(Date.now() - 86400000).toISOString();
+      const read = async (path, params, pick = value => value) => {
+        try { return pick(await getJSON(path, params)); } catch (_) { return null; }
+      };
+      const list = value => Array.isArray(value) ? value : null;
+      const [info, tasks, plugins, log] = await Promise.all([
+        read("/System/Info", {}, value => value && typeof value === "object" ? value : null),
+        read("/ScheduledTasks", {}, list), read("/Plugins", {}, list),
+        read("/System/ActivityLog/Entries", {type: "AuthenticationFailed", minDate: since, limit: 500}, value => list(value && value.Items))]);
+      if (state.restart === "waiting") return;
+      state.serverInfo = info && {ServerName: info.ServerName, Version: info.Version};
+      state.health = {info, tasks, plugins, log};
+      state.checkedAt = new Date();
+      if (!(info && info.HasPendingRestart)) state.restart = "idle";
+      renderServerMeta($("connection").classList.contains("online"));
+      renderHealth();
+    });
+    await resolveCountries();
+  }
+  function review() {
+    const {info, tasks, plugins, log} = state.health;
+    return H.review({info, tasks, plugins, failures: log && H.failedSignIns(log, state.users, Date.now())},
+      {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, place: ip => {
+        const country = state.countries.get(ip);
+        return country && country.name ? `${ip} (${country.name})` : ip;
+      }});
+  }
+  function mark(level) {
+    const symbol = node("span", "mark", {ok: "✓", unknown: "?"}[level] || "!");
+    symbol.setAttribute("aria-hidden", "true");
+    return symbol;
+  }
+  function renderHealth(focus) {
+    if (!state.health) return;
+    const {checks, issues} = review();
+    if (!issues.some(issue => issue.check === state.highlighted)) state.highlighted = null;
+    let target = null;
+    clearAndAppend($("health-checks"), checks.map(check => {
+      const active = issues.some(issue => issue.check === check.key);
+      const box = node(active ? "button" : "div", `health-check level-${check.level}`);
+      const value = node("strong");
+      value.append(mark(check.level), node("span", "", check.value));
+      box.append(node("span", "", check.label), value);
+      if (active) {
+        box.type = "button";
+        box.setAttribute("aria-pressed", String(state.highlighted === check.key));
+        box.addEventListener("click", () => {
+          state.highlighted = state.highlighted === check.key ? null : check.key;
+          renderHealth(check.key);
+        });
+        if (focus === check.key) target = box;
+      }
+      return box;
+    }));
+    const unknown = checks.filter(check => check.level === "unknown").length;
+    $("health-summary").textContent = issues.length ? `${H.count(issues.length, "issue")} to look at` :
+      unknown ? `${H.count(unknown, "check")} unavailable` : `Checked at ${clock(state.checkedAt)}`;
+    const rows = issues.map(issue => {
+      const row = node("div", `issue level-${issue.level}${state.highlighted === issue.check ? " highlighted" : ""}`);
+      const text = node("div", "issue-text");
+      text.append(node("strong", "", issue.title), node("p", "", issue.detail), node("p", "advice", `→ ${issue.advice}`));
+      row.append(mark(issue.level), text);
+      if (issue.restart) {
+        const action = restartControls();
+        row.append(action.element);
+        if (focus === "restart") target = action.focus;
+      }
+      return row;
+    });
+    clearAndAppend($("health-issues"), rows.length ? rows :
+      [empty(unknown ? "Nothing found in the checks that worked." : "Nothing needs your attention.")]);
+    target?.focus?.();
+  }
+  // The restart asks first, in place, and says how many streams it interrupts.
+  function restartControls() {
+    const element = node("div", "issue-action");
+    const button = (label, css, action) => {
+      const control = node("button", css, label);
+      control.type = "button";
+      control.addEventListener("click", action);
+      return control;
+    };
+    const ask = next => () => { state.restart = next; renderHealth("restart"); };
+    if (state.restart === "waiting") {
+      element.append(node("span", "muted", "Restarting… this page reconnects by itself."));
+      return {element, focus: null};
+    }
+    if (state.restart === "ask") {
+      const cancel = button("Cancel", "", ask("idle"));
+      element.append(node("span", "", state.streams ? `Restart now? ${H.count(state.streams, "stream")} will be interrupted.` : "Restart now?"),
+        cancel, button("Restart", "danger", () => { void restartServer(); }));
+      return {element, focus: cancel};
+    }
+    const start = button("Restart Jellyfin", "", ask("ask"));
+    element.append(start);
+    return {element, focus: start};
+  }
+  const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  async function restartServer() {
+    if (!state.api || state.restart !== "ask") return;
+    state.restart = "waiting";
+    actionFeedback("");
+    renderHealth();
     try {
-      const info = await getJSON("/System/Info");
-      if (!info || typeof info !== "object") throw Error("Invalid system information");
-      state.serverInfo = {ServerName: info.ServerName, Version: info.Version};
-    } catch (_) { state.serverInfo = null; }
-    renderServerMeta($("connection").classList.contains("online"));
+      // The other write operation.
+      await state.api.request({method: "POST", path: "/System/Restart", body: ""});
+    } catch (error) {
+      // Without an HTTP status, the server may have closed the connection because it is restarting.
+      if (Number(error && error.status) >= 400) {
+        state.restart = "idle";
+        actionFeedback(`Jellyfin did not restart (HTTP ${Number(error.status)}).`, true);
+        renderHealth();
+        return;
+      }
+    }
+    const deadline = Date.now() + RESTART_TIMEOUT;
+    let restarted = false;
+    while (!restarted && Date.now() < deadline) {
+      await pause(RESTART_POLL);
+      try { restarted = (await getJSON("/System/Info")).HasPendingRestart === false; } catch (_) { /* not back yet */ }
+    }
+    state.restart = "idle";
+    actionFeedback(restarted ? "Jellyfin restarted." :
+      "Jellyfin is not back after two minutes. Check its service on the server.", !restarted);
+    await refreshAll();
+  }
+  // Where people connect from: live sessions first, then the log of started sessions.
+  async function refreshAddresses() {
+    await locked("addresses", async () => {
+      try {
+        const log = await getJSON("/System/ActivityLog/Entries", {type: "SessionStarted", limit: 500});
+        for (const [id, seen] of H.lastAddresses(log && log.Items)) rememberAddress(id, seen.ip, seen.stamp);
+      } catch (_) { /* Keep what is already known; live sessions carry their own address. */ }
+      if (state.users.length) renderUsers();
+    });
+    await resolveCountries();
+  }
+  function rememberAddress(userId, ip, stamp) {
+    const id = H.sameId(userId);
+    if (ip && stamp >= (state.addresses.get(id)?.stamp || 0)) state.addresses.set(id, {ip, stamp});
+  }
+  // Countries come from the GeoIP database on this server: no address leaves it.
+  async function resolveCountries() {
+    // Asked again during a lookup: run once more afterwards, for the addresses that came since.
+    if (state.busy.has("countries")) { state.countriesAgain = true; return; }
+    state.countriesAgain = false;
+    await locked("countries", async () => {
+      const failures = state.health && state.health.log || [];
+      const wanted = new Set([...[...state.addresses.values()].map(seen => seen.ip),
+        ...state.sessions.map(session => H.address(session && session.RemoteEndPoint)),
+        ...failures.map(entry => H.address(entry && entry.ShortOverview))]);
+      let changed = false, missing = false;
+      for (const ip of [...wanted].filter(ip => ip && H.network(ip) === "WAN" && !state.countries.has(ip)).slice(0, 40)) {
+        const v6 = ip.includes(":");
+        let country = null;
+        try {
+          country = H.country(await cockpit.spawn([v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup",
+            "-f", `/usr/share/GeoIP/${v6 ? "GeoIPv6" : "GeoIP"}.dat`, ip], {err: "message"}));
+        } catch (_) { /* Not installed, or not readable. */ }
+        if (!country) { missing = true; break; }
+        state.countries.set(ip, country);
+        changed = true;
+      }
+      if (missing || changed) state.geoipMissing = missing;
+      $("geoip-note").hidden = !state.geoipMissing;
+      if (changed) { renderUsers(); renderHealth(); }
+    });
+    if (state.countriesAgain) await resolveCountries();
+  }
+  function origin(ip, past) {
+    if (!ip) return node("span", "muted", "—");
+    const kind = H.network(ip), country = kind === "WAN" ? state.countries.get(ip) : null;
+    const meaning = country && country.code ? `${country.name} (estimated)` :
+      {LAN: "Local network", VPN: "Tailscale", WAN: "Public address, country unknown"}[kind];
+    const element = node("span", `origin${past ? " past" : ""}`);
+    element.title = past ? `Last known address · ${meaning}` : meaning;
+    element.append(node("span", `badge${kind === "VPN" ? " vpn" : ""}`, country && country.code || kind), node("span", "", ip));
+    return element;
   }
   function apiError(error) {
     if (error && error.status === 401) return "Jellyfin rejected the API key (HTTP 401).";
@@ -161,113 +340,127 @@
       card.append(details); return card;
     });
     clearAndAppend($("playing"), cards.length ? cards : [empty("No active playback in the configured activity window.")]);
+    if (state.streams !== entries.length) { state.streams = entries.length; renderHealth(); }
     renderUsers();
   }
-  const STATUS_RANK = {Playing: 0, Paused: 1, "Recently active": 2, Inactive: 3};
   const userStatus = user => M.currentUserStatus(user, state.sessions, state.config.active_within_seconds);
   const lastSeenAt = user => Math.max(0, M.epoch(user.LastActivityDate),
     ...state.sessions.filter(s => s && String(s.UserId) === String(user.Id)).map(s => M.epoch(s.LastActivityDate)));
-  // By default: by status. "Last seen" shows an age, so the smallest age comes first.
-  const userSort = window.TableSort.create({id: "users", initial: "status",
+  // By default: playing, paused, then the most recently seen. "Never" stays last.
+  const userSort = window.TableSort.create({id: "users", initial: "activity",
     onChange: () => { if (state.users.length) renderUsers(); }, columns: {
       name: {value: user => user.Name || null},
-      status: {value: user => STATUS_RANK[userStatus(user)]},
-      seen: {value: user => -lastSeenAt(user) || null}
+      activity: {value: user => {
+        const live = {Playing: -2, Paused: -1}[userStatus(user)], seen = lastSeenAt(user);
+        return live || (seen ? Math.max(0, Date.now() - seen) : null);
+      }}
     }});
+  // One entry per device with a recent session, the newest session of each.
+  function connectedDevices(user) {
+    const cutoff = Date.now() - state.config.active_within_seconds * 1000, devices = new Map();
+    const seen = s => M.epoch(s.LastPlaybackCheckIn || s.LastActivityDate);
+    for (const s of state.sessions.filter(s => s && String(s.UserId) === String(user.Id) && s.IsActive !== false && seen(s) >= cutoff)
+      .sort((a, b) => seen(b) - seen(a))) {
+      const key = deviceId(s) || `session ${s.Id}`;
+      if (!devices.has(key)) devices.set(key, s);
+    }
+    return [...devices.values()];
+  }
+  function userTags(user) {
+    const policy = user.Policy || {}, failed = Number(policy.InvalidLoginAttemptCount) || 0;
+    return [policy.IsAdministrator && node("span", "tag", "Admin"), policy.IsDisabled && node("span", "tag", "Disabled"),
+      failed > 0 && node("span", `tag${failed >= H.PER_ACCOUNT ? " bad" : ""}`, H.count(failed, "failed sign-in"))].filter(Boolean);
+  }
   function renderUsers() {
-    const cutoff = Date.now() - state.config.active_within_seconds * 1000;
     const rows = [];
     const ordered = userSort.sort([...state.users].sort((a, b) =>
-      M.epoch(b.LastActivityDate) - M.epoch(a.LastActivityDate) ||
       String(a.Name || "").localeCompare(String(b.Name || ""))));
+    const column = (css, lines) => {
+      const cell = node("td", css);
+      cell.append(...lines.map(content => { const line = node("div", "device-line"); line.append(content); return line; }));
+      return cell;
+    };
+    const dash = () => node("span", "muted", "—");
     for (const user of ordered) {
-      const sessions = state.sessions.filter(s => s && String(s.UserId) === String(user.Id) &&
-        s.IsActive !== false && M.epoch(s.LastPlaybackCheckIn || s.LastActivityDate) >= cutoff);
-      const status = userStatus(user), lastSeen = lastSeenAt(user);
-      const row = node("tr");
-      row.append(node("td", "user-name", user.Name || "Unnamed user"));
-      const reported = status === "Inactive" ? (lastSeen ? "No recent session" : "Never active") : status;
-      row.append(node("td", status === "Playing" ? "state-playing" :
-        status === "Paused" ? "state-paused" : "", reported));
-      const last = node("td", "last-seen", lastSeen ? relativeTime(new Date(lastSeen).toISOString()) : "Never");
-      if (lastSeen) last.title = new Date(lastSeen).toLocaleString();
-      row.append(last);
-      const action = node("td", "session-action");
-      const byDevice = new Map();
-      for (const session of sessions) {
-        const id = deviceId(session);
-        if (id && !byDevice.has(id)) byDevice.set(id, session);
+      const devices = connectedDevices(user), status = userStatus(user), lastSeen = lastSeenAt(user);
+      const deviceName = s => String(s.DeviceName || s.Client || "Unknown device");
+      for (const s of devices) rememberAddress(user.Id, H.address(s.RemoteEndPoint), M.epoch(s.LastActivityDate));
+      const known = state.addresses.get(H.sameId(user.Id));
+      const row = node("tr"), name = node("td", "user-name");
+      name.append(node("span", "", user.Name || "Unnamed user"), ...userTags(user));
+      // On a narrow screen these lines replace the Device and From columns.
+      for (const s of devices) {
+        const line = node("div", "narrow-only");
+        line.append(node("div", "", deviceName(s)), origin(H.address(s.RemoteEndPoint)));
+        name.append(line);
       }
-      for (const session of byDevice.values()) {
-        const wrapper = node("span", "user-device-action");
-        if (byDevice.size > 1) wrapper.append(node("span", "device-name", String(session.DeviceName || session.Client || "Device")));
-        wrapper.append(disconnectButton(session));
-        action.append(wrapper);
+      if (!devices.length && known) {
+        const line = node("div", "narrow-only");
+        line.append(origin(known.ip, true));
+        name.append(line);
       }
-      if (!byDevice.size) action.append(node("span", "muted", "—"));
-      row.append(action);
+      const live = status === "Playing" || status === "Paused";
+      const activity = node("td", live ? `state-${status.toLowerCase()}` : "last-seen",
+        live ? status : lastSeen ? relativeTime(new Date(lastSeen).toISOString()) : "Never");
+      if (lastSeen) activity.title = new Date(lastSeen).toLocaleString();
+      row.append(name, activity,
+        column("wide-only", devices.length ? devices.map(s => {
+          const label = node("span", "device-name", deviceName(s));
+          label.title = deviceName(s);
+          return label;
+        }) : [dash()]),
+        column("wide-only", devices.length ? devices.map(s => origin(H.address(s.RemoteEndPoint))) : [origin(known && known.ip, true)]),
+        column("session-action", devices.length ? devices.map(s => disconnectButton(s) || dash()) : [dash()]));
       rows.push(row);
     }
-    clearAndAppend($("users"), rows.length ? rows : [(() => {
-      const row = node("tr"), cell = node("td", "", "No users returned by Jellyfin.");
-      cell.colSpan = 4; row.append(cell); return row;
-    })()]);
+    clearAndAppend($("users"), rows.length ? rows : [messageRow("No users returned by Jellyfin.")]);
     $("users-count").textContent = `${number(state.users.length)} registered accounts`;
   }
-  function renderActivity() {
-    const played = state.activityFilter === "played";
-    $("activity-played-controls").hidden = !played;
-    for (const name of ["all", "played", "added"])
-      $(`activity-${name}`).setAttribute("aria-pressed", String(state.activityFilter === name));
-    // Render one button per queried account beside Overall; no second-level By user toggle.
-    // The API history query is capped at 30 accounts, so do not offer unqueried accounts.
-    const users = state.users.slice(0, 30);
-    if (state.selectedUser !== null && !users.some(user => String(user.Id) === state.selectedUser))
-      state.selectedUser = null;
-    const overall = $("played-overall");
-    overall.setAttribute("aria-pressed", String(state.selectedUser === null));
-    const choices = users.map(user => {
-      const button = node("button", "played-user-choice", user.Name || "Unnamed user");
-      const id = String(user.Id);
-      button.type = "button";
-      button.title = String(user.Name || "Unnamed user");
-      button.setAttribute("aria-pressed", String(state.selectedUser === id));
-      button.addEventListener("click", () => { state.selectedUser = id; renderActivity(); });
-      return button;
-    });
-    $("activity-played-scope").replaceChildren(overall, ...choices);
-    const limit = 5; // Filters occupy a compact second heading row, not an activity slot.
-    const selected = played ? state.selectedUser : null;
-    const playback = M.playedRows(state.users, state.perUser, overallLimit(), selected)
-      .map(row => ({kind: "played", title: row.name, subtitle: `Played by ${row.userName}`,
-        date: row.lastPlayed, stamp: row.stamp}));
-    const added = state.latest.map(item => ({kind: "added", title: M.title(item),
-      subtitle: `Added to ${item.Type === "Episode" ? "TV series" : item.Type === "Movie" ? "Movies" : "library"}`,
-      date: item.DateCreated, stamp: M.epoch(item.DateCreated)}));
-    const events = (state.activityFilter === "played" ? playback :
-      state.activityFilter === "added" ? added : [...playback, ...added])
-      .filter(event => event.stamp > 0).sort((a, b) => b.stamp - a.stamp).slice(0, limit);
-    const entries = events.map(event => {
-      const row = node("div", "activity-row");
-      const symbol = node("span", "activity-symbol", event.kind === "played" ? "▶" : "+");
-      symbol.setAttribute("aria-label", event.kind === "played" ? "Played" : "Added");
-      const info = node("div", "activity-info");
-      const title = node("strong", "activity-title", event.title);
-      title.title = event.title;
-      info.append(title, node("small", "activity-subtitle", event.subtitle));
-      const time = node("time", "activity-time", relativeTime(event.date));
-      time.dateTime = event.date;
-      time.title = new Date(event.stamp).toLocaleString();
-      row.append(symbol, info, time);
-      return row;
-    });
-    clearAndAppend($("activity"), entries.length ? entries : [empty("No matching media activity available.")]);
+  function messageRow(message) {
+    const row = node("tr"), cell = node("td", "", message);
+    cell.colSpan = 5;
+    row.append(cell);
+    return row;
+  }
+  function libraryRow(entry) {
+    const row = node("div", "activity-row"), info = node("div", "activity-info");
+    const title = node("strong", "activity-title", entry.title), detail = node("small", "activity-subtitle", entry.detail);
+    title.title = entry.title;
+    detail.title = entry.detail;
+    info.append(title, detail);
+    const date = new Date(entry.stamp), time = node("time", "activity-time", relativeTime(date.toISOString()));
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
+    row.append(node("span", "activity-kind", entry.kind), info, time);
+    return row;
+  }
+  // Offer only the accounts whose history is queried; leave an open menu alone when nothing changed.
+  function renderPlayedBy() {
+    const users = state.users.slice(0, 30), select = $("played-by");
+    if (!users.some(user => String(user.Id) === state.selectedUser)) state.selectedUser = "";
+    const choices = [["", "Everyone"], ...users.map(user => [String(user.Id), String(user.Name || "Unnamed user")])];
+    const signature = JSON.stringify(choices);
+    if (renderPlayedBy.shown !== signature) {
+      renderPlayedBy.shown = signature;
+      select.replaceChildren(...choices.map(([value, label]) => {
+        const option = node("option", "", label);
+        option.value = value;
+        return option;
+      }));
+    }
+    select.value = state.selectedUser;
+  }
+  function renderLibrary() {
+    renderPlayedBy();
+    const show = (id, rows, message) => clearAndAppend($(id), rows.length ? rows.map(libraryRow) : [empty(message)]);
+    show("played", M.playedRows(state.users, state.perUser, ROWS, state.selectedUser), "Nothing played yet.");
+    show("added", M.addedRows(state.added, ROWS), state.addedError || "Nothing added yet.");
     const hints = [];
-    if (state.userFailures.length) hints.push(`Playback data unavailable for ${state.userFailures.length} user(s)`);
+    if (state.userFailures) hints.push(`Playback data unavailable for ${H.count(state.userFailures, "user")}`);
     if (state.users.length > 30) hints.push("Playback queries limited to 30 users");
-    if (state.latestError) hints.push(state.latestError);
-    $("activity-note").textContent = hints.length ? hints.join(" · ") :
-      "Last recorded play per user/item; not a complete playback event history.";
+    if (state.addedError) hints.push("Some recently added media could not be read");
+    $("library-note").textContent = hints.length ? hints.join(" · ") :
+      "Last recorded play of each item, not a complete playback history.";
   }
   async function refreshSessions() {
     await locked("sessions", async () => {
@@ -282,6 +475,7 @@
         renderUsers();
       }
     });
+    if (!state.geoipMissing) await resolveCountries();
   }
   async function refreshUsers() {
     await locked("users", async () => {
@@ -289,8 +483,8 @@
         const users = await getJSON("/Users");
         if (!Array.isArray(users)) throw Error("Invalid users payload");
         state.users = users.filter(u => u && typeof u.Id === "string");
-        renderUsers(); renderActivity();
-      } catch (error) { clearAndAppend($("users"), [(() => {const row=node("tr");const cell=node("td", "", apiError(error));cell.colSpan=4;row.append(cell);return row;})()]); }
+        renderUsers(); renderLibrary();
+      } catch (error) { clearAndAppend($("users"), [messageRow(apiError(error))]); }
     });
   }
   async function refreshCounts() {
@@ -309,47 +503,51 @@
       }
     });
   }
-  async function refreshLatest() {
-    await locked("latest", async () => {
+  async function refreshAdded() {
+    await locked("added", async () => {
       const viewer = state.users.find(u => u.Policy && u.Policy.IsAdministrator) || state.users[0];
-      if (!viewer) { state.latest = []; state.latestError = "No user context for added media"; renderActivity(); return; }
-      try {
-        const data = await getJSON("/Items/Latest", {userId: viewer.Id, limit: 10,
-          includeItemTypes: "Movie,Episode", groupItems: false, fields: "DateCreated"});
-        if (!Array.isArray(data)) throw Error("Invalid latest media payload");
-        state.latest = data;
-        state.latestError = "";
-      } catch (error) { state.latest = []; state.latestError = apiError(error); }
-      renderActivity();
+      if (!viewer) { state.added = []; state.addedError = "No user context for added media"; renderLibrary(); return; }
+      // Separate queries: a new season must not hide the movies and albums added before it.
+      const reports = await Promise.allSettled([["Movie", ROWS], ["MusicAlbum", ROWS], ["Episode", EPISODES]].map(([type, limit]) =>
+        getJSON("/Items", {userId: viewer.Id, recursive: true, includeItemTypes: type, excludeLocationTypes: "Virtual",
+          sortBy: "DateCreated", sortOrder: "Descending", fields: "DateCreated,ChildCount", limit})));
+      const failed = reports.find(report => report.status === "rejected");
+      state.added = reports.flatMap(report => report.status === "fulfilled" && Array.isArray(report.value?.Items) ? report.value.Items : []);
+      state.addedError = failed ? apiError(failed.reason) : "";
+      renderLibrary();
     });
   }
   async function refreshPlayed() {
     await locked("played", async () => {
-      const people = state.users.slice(0, 30);
-      if (!people.length) { renderActivity(); return; }
-      const collected = Object.create(null);
-      const failures = [];
+      // Songs have their own query: an album must not push movies and episodes out.
+      const jobs = state.users.slice(0, 30).flatMap(user => [["Movie,Episode", overallLimit()], ["Audio", TRACKS]]
+        .map(([types, limit]) => ({id: String(user.Id), types, limit})));
+      const collected = Object.create(null), failed = new Set();
       // Bound the number of concurrent requests; never request unbounded history.
-      for (let i = 0; i < people.length; i += 3) {
-        const batch = people.slice(i, i + 3);
-        const reports = await Promise.allSettled(batch.map(u => getJSON("/Items", {
-          userId: u.Id, recursive: true, isPlayed: true, sortBy: "DatePlayed", sortOrder: "Descending",
-          includeItemTypes: "Movie,Episode", enableUserData: true, limit: overallLimit()
+      for (let i = 0; i < jobs.length; i += 3) {
+        const batch = jobs.slice(i, i + 3);
+        const reports = await Promise.allSettled(batch.map(job => getJSON("/Items", {
+          userId: job.id, recursive: true, isPlayed: true, sortBy: "DatePlayed", sortOrder: "Descending",
+          includeItemTypes: job.types, enableUserData: true, limit: job.limit
         })));
         reports.forEach((report, index) => {
-          const id = String(batch[index].Id);
-          if (report.status === "fulfilled" && report.value && Array.isArray(report.value.Items))
-            collected[id] = report.value.Items;
-          else failures.push(id);
+          const {id} = batch[index];
+          if (report.status === "fulfilled" && Array.isArray(report.value?.Items))
+            collected[id] = [...(collected[id] || []), ...report.value.Items];
+          else failed.add(id);
         });
       }
       state.perUser = collected;
-      state.userFailures = failures;
-      renderActivity();
+      state.userFailures = failed.size;
+      renderLibrary();
     });
   }
+  async function refreshAll() {
+    await refreshUsers();
+    await Promise.allSettled([refreshSessions(), refreshHealth(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
+  }
   async function initialLoad() {
-    if (!window.cockpit || !M || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
+    if (!window.cockpit || !M || !H || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
       // stat reports symlink metadata (no -L), so links also fail this check.
@@ -386,23 +584,21 @@
             ? "Check /etc/cockpit/jellyfin.toml and its API key (root-only file)." : "Cannot load Jellyfin configuration."));
       setNotice(message); return;
     }
-    await refreshUsers();
-    await Promise.allSettled([refreshSessions(), refreshServer(), refreshCounts(), refreshLatest(), refreshPlayed()]);
-    state.timers.push(setInterval(() => { if (!document.hidden) void refreshSessions(); }, 15000));
-    state.timers.push(setInterval(() => { if (!document.hidden) void refreshUsers(); }, 60000));
-    state.timers.push(setInterval(() => { if (!document.hidden) void refreshPlayed(); }, 300000));
-    state.timers.push(setInterval(() => { if (!document.hidden) { void refreshServer(); void refreshCounts(); void refreshLatest(); } }, 300000));
+    await refreshAll();
+    const every = (seconds, ...tasks) => state.timers.push(setInterval(() => {
+      if (!document.hidden) for (const task of tasks) void task();
+    }, seconds * 1000));
+    every(15, refreshSessions);
+    every(60, refreshUsers, refreshHealth);
+    every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
   }
-  for (const mode of ["all", "played", "added"])
-    $(`activity-${mode}`).addEventListener("click", () => { state.activityFilter = mode; renderActivity(); });
-  $("played-overall").addEventListener("click", () => { state.selectedUser = null; renderActivity(); });
+  $("played-by").addEventListener("change", () => { state.selectedUser = $("played-by").value; renderLibrary(); });
   $("refresh").addEventListener("click", async () => {
     if (!state.api) return;
     $("refresh").disabled = true;
     $("refresh").textContent = "Refreshing…";
     try {
-      await refreshUsers();
-      await Promise.allSettled([refreshSessions(), refreshServer(), refreshCounts(), refreshLatest(), refreshPlayed()]);
+      await refreshAll();
     } catch (error) {
       setNotice(`Refresh failed: ${error?.message || error?.problem || "unknown error"}`);
     } finally {

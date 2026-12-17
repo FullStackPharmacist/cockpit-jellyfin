@@ -12,22 +12,65 @@
     const e = Number.isInteger(item.IndexNumber) ? String(item.IndexNumber).padStart(2, "0") : "?";
     return `${item.SeriesName || "TV series"} · S${s}E${e} · ${item.Name || "Untitled"}`;
   }
+  const episodeCode = item => {
+    const part = (letter, value) => Number.isInteger(value) ? letter + String(value).padStart(2, "0") : `${letter}?`;
+    return part("S", item.ParentIndexNumber) + part("E", item.IndexNumber);
+  };
+  const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const join = (...parts) => parts.filter(Boolean).join(" · ");
+  // Compilations read better under their album artist; a track's own artist is the fallback.
+  const albumArtist = item => item.AlbumArtist || (Array.isArray(item.Artists) && item.Artists[0]) || "";
+  // Latest play of each movie and episode, per user; songs count together as one album.
   function playedRows(users, perUser, limit, selectedId) {
-    const out = [];
+    const rows = [];
     for (const user of users || []) {
       if (selectedId && String(user.Id) !== String(selectedId)) continue;
-      const seen = new Set();
+      const name = String(user.Name || "Unknown user"), seen = new Map();
       for (const item of perUser[String(user.Id)] || []) {
-        const last = item && item.UserData && item.UserData.LastPlayedDate;
-        const when = epoch(last);
-        if (!when || !item.Id || seen.has(String(item.Id))) continue;
-        seen.add(String(item.Id));
-        out.push({ userId: String(user.Id), userName: String(user.Name || "Unknown user"),
-          itemId: String(item.Id), name: title(item), lastPlayed: last, stamp: when });
+        const stamp = epoch(item && item.UserData && item.UserData.LastPlayedDate);
+        if (!stamp || !item.Id) continue;
+        const album = item.Type === "Audio" && (item.AlbumId || item.Album);
+        const key = album ? `album ${album}` : `item ${item.Id}`;
+        const known = seen.get(key);
+        if (known) {
+          known.items.add(String(item.Id));
+          known.stamp = Math.max(known.stamp, stamp);
+        } else seen.set(key, {item, album, stamp, items: new Set([String(item.Id)])});
+      }
+      for (const {item, album, stamp, items} of seen.values()) {
+        const row = {userId: String(user.Id), stamp, kind: "Movie", title: String(item.Name || "Untitled"), detail: name};
+        if (item.Type === "Audio") Object.assign(row, {kind: "Music", title: String((album && item.Album) || item.Name || "Untitled"),
+          detail: join(albumArtist(item), album && plural(items.size, "track"), name)});
+        else if (item.Type === "Episode") Object.assign(row, {kind: "TV", title: String(item.SeriesName || "TV series"),
+          detail: join(name, episodeCode(item), item.Name)});
+        rows.push(row);
       }
     }
-    out.sort((a, b) => b.stamp - a.stamp || a.userName.localeCompare(b.userName));
-    return out.slice(0, limit);
+    return rows.sort((a, b) => b.stamp - a.stamp || a.detail.localeCompare(b.detail)).slice(0, limit);
+  }
+  // Newest movies, albums and episodes. Episodes of a season added within a day share a row.
+  function addedRows(items, limit) {
+    const rows = [], seasons = new Map();
+    const dated = (items || []).map(item => ({item, stamp: epoch(item && item.DateCreated)}))
+      .filter(({stamp}) => stamp).sort((a, b) => b.stamp - a.stamp);
+    for (const {item, stamp} of dated) {
+      if (item.Type === "Episode") {
+        const key = `${item.SeriesId || item.SeriesName} ${item.SeasonId || item.ParentIndexNumber}`;
+        const batch = seasons.get(key);
+        if (batch && batch.stamp - stamp < 86400000) {
+          batch.episodes += 1;
+          batch.detail = join(Number.isInteger(item.ParentIndexNumber) && `Season ${item.ParentIndexNumber}`, plural(batch.episodes, "episode"));
+          continue;
+        }
+        const row = {kind: "TV", title: String(item.SeriesName || "TV series"), detail: join(episodeCode(item), item.Name), stamp, episodes: 1};
+        seasons.set(key, row);
+        rows.push(row);
+      } else if (item.Type === "MusicAlbum") {
+        rows.push({kind: "Music", title: String(item.Name || "Untitled"), stamp,
+          detail: join(albumArtist(item), item.ChildCount > 0 && plural(item.ChildCount, "track")) || "Album"});
+      } else rows.push({kind: "Movie", title: String(item.Name || "Untitled"), stamp, detail: String(item.ProductionYear || "Movie")});
+    }
+    return rows.slice(0, limit);
   }
   const codec = value => typeof value === "string" && value.trim() ? value.trim().toUpperCase() : null;
   const dimension = (width, height) => Number.isInteger(width) && Number.isInteger(height) &&
@@ -140,5 +183,5 @@
     return {url: data.url, connection, allow_insecure_connections, allow_untrusted_certificates,
       api_key: data.api_key, active_within_seconds: active, recent_limit: limit};
   }
-  root.JellyfinModel = Object.freeze({epoch, title, playedRows, nowPlaying, currentUserStatus, validateConfig});
+  root.JellyfinModel = Object.freeze({epoch, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});
 })(window);

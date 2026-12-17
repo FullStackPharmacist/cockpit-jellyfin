@@ -1,0 +1,222 @@
+"use strict";
+// Exercise the actual Jellyfin UI script with a minimal DOM and mocked API.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const elements = new Map();
+function element(tag = "div") {
+  const handlers = new Map();
+  const attributes = new Map();
+  return {
+    tagName: tag, children: [], textContent: "", hidden: false, disabled: false,
+    className: "", style: {}, classList: {contains: () => false},
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.get(name); },
+    addEventListener(name, handler) { handlers.set(name, handler); },
+    click() { return handlers.get("click")?.(); },
+    change() { return handlers.get("change")?.(); }
+  };
+}
+const document = {
+  hidden: false,
+  createElement: tag => element(tag),
+  getElementById(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  },
+  addEventListener() {}
+};
+const $ = id => document.getElementById(id);
+const text = item => typeof item === "string" ? item : item.textContent + (item.children || []).map(text).join("|");
+const find = (item, match) => [item, ...(item.children || []).flatMap(child => find(child, match))].filter(match);
+const buttons = (id, label) => find($(id), item => item.tagName === "button" && text(item).includes(label));
+
+const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+let users = [
+  {Id: "alice", Name: "Alice", Policy: {IsAdministrator: true}, LastActivityDate: ago(0)},
+  {Id: "bob", Name: "Bob", LastActivityDate: ago(300), Policy: {InvalidLoginAttemptCount: 6}},
+  {Id: "carol", Name: "carol", LastActivityDate: ago(9000), Policy: {IsDisabled: true}},
+  {Id: "dan", Name: "Dan"}
+];
+const played = {
+  alice: {"Movie,Episode": [{Id: "a", Name: "Sintel", Type: "Movie", UserData: {LastPlayedDate: ago(60)}}],
+    Audio: [1, 2].map(n => ({Id: `s${n}`, Type: "Audio", Name: `Song ${n}`, Album: "Night Ferry", AlbumId: "n",
+      AlbumArtist: "Various Artists", UserData: {LastPlayedDate: ago(n)}}))},
+  bob: {"Movie,Episode": [{Id: "b", Name: "Nosferatu", Type: "Movie", UserData: {LastPlayedDate: ago(30)}}]}
+};
+const added = {Movie: Array.from({length: 7}, (_, i) => ({Type: "Movie", Name: `Film ${i}`, DateCreated: ago(100 + i)})),
+  MusicAlbum: [{Type: "MusicAlbum", Name: "New album", AlbumArtist: "Quartet", ChildCount: 9, DateCreated: ago(5)}]};
+let sessions = [
+  {UserId: "alice", Id: "1", DeviceId: "tv", DeviceName: "TV", RemoteEndPoint: "100.64.0.9", IsActive: true,
+    LastActivityDate: ago(0), NowPlayingItem: {Name: "Film"}},
+  {UserId: "alice", Id: "2", DeviceId: "web", DeviceName: "Web", RemoteEndPoint: "8.8.4.4", IsActive: true, LastActivityDate: ago(1)}];
+let info = {ServerName: "Test", Version: "1", HasPendingRestart: false}, plugins = [{Name: "One", Status: "Active"}];
+let failures = [], infoFailures = 0, geoip = true, restartError = null;
+const requests = [], writes = [], spawned = [];
+const api = {
+  get: async (route, params = {}) => {
+    requests.push({route, params});
+    switch (route) {
+      case "/Users": return JSON.stringify(users);
+      case "/Sessions": return JSON.stringify(sessions);
+      case "/Items": return JSON.stringify({Items: params.isPlayed ? played[params.userId]?.[params.includeItemTypes] || []
+        : added[params.includeItemTypes] || []});
+      case "/System/Info":
+        if (infoFailures > 0) { infoFailures -= 1; throw Error("down"); }
+        return JSON.stringify(info);
+      case "/ScheduledTasks": return JSON.stringify([{Name: "Scan", LastExecutionResult: {Status: "Completed"}}]);
+      case "/Plugins": if (!plugins) throw Error("down"); return JSON.stringify(plugins);
+      case "/System/ActivityLog/Entries": return JSON.stringify({Items: params.type === "SessionStarted" ?
+        [{Type: "SessionStarted", UserId: "bob", ShortOverview: "IP address: 8.8.8.8", Date: ago(300)}] : failures});
+      case "/Items/Counts": return JSON.stringify({MovieCount: 2, SeriesCount: 0, EpisodeCount: 0, AlbumCount: 0, SongCount: 0});
+      default: throw Error(`Unexpected API call: ${route}`);
+    }
+  },
+  request: async options => {
+    writes.push(`${options.method} ${options.path}`);
+    if (options.path === "/System/Restart") {
+      if (restartError) throw restartError;
+      info = {...info, HasPendingRestart: false};
+    }
+    return "";
+  }
+};
+const cockpit = {
+  spawn: async command => {
+    if (command[0] === "/usr/bin/stat") return "0:0 600";
+    spawned.push(command);
+    // Slower than the API, so that requests for other addresses arrive meanwhile.
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    if (!geoip) throw Object.assign(Error("not found"), {problem: "not-found"});
+    return "GeoIP Country Edition: US, United States";
+  },
+  file: () => ({read: async () => "mock config", close() {}}),
+  http: () => api
+};
+const window = {
+  cockpit, addEventListener() {},
+  JellyfinConfig: {
+    parseToml: () => ({}),
+    settings: () => ({settings: {
+      url: "http://127.0.0.1:8096", api_key: "ABCDEFGHIJKLMNOPQRSTUVWX"
+    }, warnings: []})
+  }
+};
+const sandbox = {document, window, cockpit, setInterval: () => 1, clearInterval() {},
+  setTimeout: action => setImmediate(action), Date, URL, console};
+const assets = path.join(__dirname, "../cockpit");
+for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin.js"])
+  vm.runInNewContext(fs.readFileSync(path.join(assets, filename), "utf8"), sandbox,
+    {filename});
+
+const settle = async () => { for (let i = 0; i < 60; i++) await new Promise(resolve => setImmediate(resolve)); };
+const refresh = async () => { await $("refresh").click(); await settle(); };
+const titles = id => $(id).children.map(row => row.children[1]?.children[0].textContent);
+const order = () => $("users").children.map(row => row.children[0].children[0].textContent).join(" ");
+const cell = (row, column) => text($("users").children[row].children[column]);
+const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
+
+(async () => {
+  await settle();
+  // Library: two separate lists, songs grouped by album, and a choice of user that survives a refresh.
+  assert.deepEqual(titles("played"), ["Night Ferry", "Nosferatu", "Sintel"]);
+  assert.match(text($("played")), /Various Artists · 2 tracks · Alice/);
+  assert.deepEqual(titles("added"), ["New album", "Film 0", "Film 1", "Film 2", "Film 3"]);
+  assert.deepEqual($("played-by").children.map(option => option.textContent), ["Everyone", "Alice", "Bob", "carol", "Dan"]);
+  $("played-by").value = "bob";
+  $("played-by").change();
+  assert.deepEqual(titles("played"), ["Nosferatu"]);
+  await refresh();
+  assert.deepEqual(titles("played"), ["Nosferatu"]);
+  assert.equal($("played-by").value, "bob");
+  users = users.filter(user => user.Id !== "bob");
+  await refresh();
+  assert.equal($("played-by").value, "", "a removed user falls back to everyone");
+  users.push({Id: "bob", Name: "Bob", LastActivityDate: ago(300), Policy: {InvalidLoginAttemptCount: 6}});
+  await refresh();
+
+  // Users: playing first, then the last seen; one line per device, and the last known address.
+  assert.equal(order(), "Alice Bob carol Dan");
+  assert.equal($("users-sort-activity").getAttribute("aria-sort"), "ascending");
+  assert.equal(cell(0, 1), "Playing");
+  assert.match(cell(0, 2), /TV.*Web/);
+  assert.match(cell(0, 3), /VPN\|100\.64\.0\.9.*US\|8\.8\.4\.4/);
+  assert.match(cell(0, 0), /Admin/);
+  assert.equal(cell(1, 1), "5h ago");
+  assert.match(cell(1, 3), /US\|8\.8\.8\.8/);
+  assert.equal(find($("users").children[1].children[3], item => /past/.test(item.className)).length, 1);
+  assert.match(cell(1, 0), /6 failed sign-ins/);
+  assert.match(cell(2, 0), /Disabled/);
+  assert.equal(cell(3, 1), "Never");
+  assert.match(cell(3, 3), /—/);
+  assert.equal(sortBy("activity"), "carol Bob Alice Dan", "never seen stays last");
+  assert.equal(sortBy("name"), "Alice Bob carol Dan");
+  assert.equal(sortBy("name"), "Dan carol Bob Alice");
+  assert.ok(spawned.every(command => command[0] === "/usr/bin/geoiplookup" && /^8\.8\./.test(command.at(-1))));
+  assert.equal(spawned.length, 2, "each public address is looked up once, others never");
+  assert.equal($("geoip-note").hidden, true);
+  buttons("users", "Disconnect")[0].click();
+  await settle();
+  assert.deepEqual(writes.splice(0), ["DELETE /Devices"]);
+
+  // Health: nothing wrong, then a source that cannot be read, then real issues.
+  assert.equal(buttons("health-checks", "").length, 0, "healthy checks are not buttons");
+  assert.match(text($("health-issues")), /Nothing needs your attention/);
+  plugins = null;
+  await refresh();
+  assert.match(text($("health-checks")), /Plugins.*Could not check/);
+  assert.equal($("health-summary").textContent, "1 check unavailable");
+  assert.doesNotMatch(text($("health-issues")), /Nothing needs your attention/);
+  plugins = [{Name: "Broken", Status: "Malfunctioned"}];
+  info.HasPendingRestart = true;
+  failures = Array.from({length: 5}, () => ({Type: "AuthenticationFailed", Name: "Failed login try from Bob",
+    ShortOverview: "IP address: 9.9.9.9", Date: ago(18)}));
+  await refresh();
+  assert.equal($("health-summary").textContent, "3 issues to look at");
+  assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|All from 9\.9\.9\.9 \(United States\), the last one 18m ago/);
+  const highlighted = () => $("health-issues").children.filter(row => /highlighted/.test(row.className)).map(text);
+  assert.equal(highlighted().length, 0);
+  buttons("health-checks", "Plugins")[0].click();
+  assert.match(highlighted()[0], /Broken/);
+  buttons("health-checks", "Server")[0].click();
+  assert.equal(highlighted().length, 1);
+  assert.match(highlighted()[0], /Restart needed/);
+  assert.deepEqual(writes, [], "clicking a box only highlights");
+
+  // Restart: asks first, can be cancelled, then waits for the server to come back.
+  buttons("health-issues", "Restart Jellyfin")[0].click();
+  assert.match(text($("health-issues")), /1 stream will be interrupted/);
+  buttons("health-issues", "Cancel")[0].click();
+  await settle();
+  assert.deepEqual(writes, []);
+  restartError = Object.assign(Error("forbidden"), {status: 403});
+  buttons("health-issues", "Restart Jellyfin")[0].click();
+  buttons("health-issues", "Restart").at(-1).click();
+  await settle();
+  assert.match($("action-feedback").textContent, /did not restart \(HTTP 403\)/);
+  assert.equal(buttons("health-issues", "Restart Jellyfin").length, 1, "it can be tried again");
+  restartError = null;
+  writes.length = 0;
+  infoFailures = 3;
+  buttons("health-issues", "Restart Jellyfin")[0].click();
+  const confirm = buttons("health-issues", "Restart").at(-1);
+  confirm.click();
+  confirm.click();
+  assert.match(text($("health-issues")), /Restarting…/);
+  await settle();
+  assert.deepEqual(writes, ["POST /System/Restart"], "sent once");
+  assert.equal($("action-feedback").textContent, "Jellyfin restarted.");
+  assert.doesNotMatch(text($("health-issues")), /Restart needed/);
+
+  // Without GeoIP, public addresses stay visible and a note says what to install.
+  geoip = false;
+  sessions = [{...sessions[1], RemoteEndPoint: "1.1.1.1"}];
+  await refresh();
+  assert.match(text($("users")), /WAN\|1\.1\.1\.1/);
+  assert.equal($("geoip-note").hidden, false);
+  console.log("Page tests passed: library, users, health and restart.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

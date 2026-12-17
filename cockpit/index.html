@@ -11,6 +11,7 @@
   <script src="jellyfin-config.js" defer></script>
   <script src="table-sort.js" defer></script>
   <script src="jellyfin-model.js" defer></script>
+  <script src="jellyfin-health.js" defer></script>
   <script src="jellyfin.js" defer></script>
 </head>
 <body>
@@ -27,43 +28,42 @@
   <div id="notice" class="notice error" role="alert" hidden></div>
   <div id="action-feedback" class="action-feedback" role="status" aria-live="polite" hidden></div>
 
+  <section class="panel" aria-labelledby="health-title">
+    <div class="panel-head"><h2 id="health-title">Server health</h2><span id="health-summary" class="section-hint">—</span></div>
+    <div id="health-checks" class="health-checks"><p class="muted">Checking…</p></div>
+    <div id="health-issues" class="health-issues"></div>
+  </section>
+
   <section class="panel" aria-labelledby="playing-title">
     <div class="panel-head"><h2 id="playing-title">Live playback</h2><span id="playing-count" class="section-hint">—</span></div>
     <div id="playing" class="playing-grid"><p class="muted">Loading sessions…</p></div>
   </section>
 
+  <section class="panel" aria-labelledby="users-title">
+    <div class="panel-head"><h2 id="users-title">Users</h2><span id="users-count" class="section-hint">All registered accounts</span></div>
+    <div class="table-wrap"><table class="users-table"><thead><tr><th scope="col" id="users-sort-name" aria-sort="none"><button type="button">User</button></th><th scope="col" id="users-sort-activity" aria-sort="none"><button type="button">Activity</button></th><th scope="col" class="wide-only">Device</th><th scope="col" class="wide-only">From</th><th scope="col">Action</th></tr></thead><tbody id="users"><tr><td colspan="5">Loading users…</td></tr></tbody></table></div>
+    <p class="footnote">Disconnect revokes a specific device. A greyed address is the last known one.</p>
+    <p id="geoip-note" class="footnote" hidden>Install the geoip-bin and geoip-database packages on this server to show the country of public addresses.</p>
+  </section>
+
   <section class="panel" aria-labelledby="library-title">
-    <div class="panel-head"><h2 id="library-title">Library inventory</h2></div>
+    <div class="panel-head"><h2 id="library-title">Library</h2></div>
     <div class="stat-card metric-row metric-row--three inventory" aria-label="Library statistics">
       <div class="metric-cell"><span>Movies</span><strong id="movies">—</strong><small>items</small></div>
       <div class="metric-cell"><span>TV series</span><strong id="series">—</strong><small>shows · <span id="episodes">—</span> episodes</small></div>
       <div class="metric-cell"><span>Music</span><strong id="albums">—</strong><small>albums · <span id="tracks">—</span> tracks</small></div>
     </div>
-    <div class="library-activity" role="region" aria-labelledby="activity-title">
-      <div class="panel-head activity-head">
-        <h3 id="activity-title">Media activity</h3>
-        <div class="scope-control activity-type-controls" role="group" aria-label="Activity type">
-          <button type="button" id="activity-all" aria-pressed="true">All activity</button>
-          <button type="button" id="activity-played" aria-pressed="false">Played</button>
-          <button type="button" id="activity-added" aria-pressed="false">Added</button>
-        </div>
-        <div id="activity-played-controls" class="activity-played-controls" hidden>
-          <div id="activity-played-scope" class="scope-control" role="group" aria-label="Played by">
-            <button id="played-overall" type="button" aria-pressed="true">Overall</button>
-          </div>
-        </div>
+    <div class="library-lists">
+      <div role="region" aria-labelledby="played-title">
+        <div class="list-head"><h3 id="played-title">Recently played</h3><select id="played-by" aria-label="Played by"><option value="">Everyone</option></select></div>
+        <div id="played" class="activity-list"><p class="muted">Loading…</p></div>
       </div>
-      <div class="activity-body">
-        <div id="activity" class="activity-list" role="region" aria-label="Recent media activity"><p class="muted">Loading media activity…</p></div>
+      <div role="region" aria-labelledby="added-title">
+        <div class="list-head"><h3 id="added-title">Recently added</h3></div>
+        <div id="added" class="activity-list"><p class="muted">Loading…</p></div>
       </div>
-      <p id="activity-note" class="footnote">Latest recorded plays per item and user, not a complete playback history.</p>
     </div>
-  </section>
-
-  <section class="panel" aria-labelledby="users-title">
-    <div class="panel-head"><h2 id="users-title">Users</h2><span id="users-count" class="section-hint">All registered accounts</span></div>
-    <div class="table-wrap"><table class="users-table"><thead><tr><th scope="col" id="users-sort-name" aria-sort="none"><button type="button">User</button></th><th scope="col" id="users-sort-status" aria-sort="none"><button type="button">Status</button></th><th scope="col" id="users-sort-seen" aria-sort="none"><button type="button">Last seen</button></th><th scope="col">Action</th></tr></thead><tbody id="users"><tr><td colspan="4">Loading users…</td></tr></tbody></table></div>
-    <p class="footnote">Last seen reflects Jellyfin activity, not guaranteed online presence. Disconnect revokes a specific device.</p>
+    <p id="library-note" class="footnote">Last recorded play of each item, not a complete playback history.</p>
   </section>
   <footer>Jellyfin API via Cockpit on localhost · No background collector</footer>
 </main>

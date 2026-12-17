@@ -1,15 +1,16 @@
 # Cockpit Jellyfin
 
-A read-mostly [Cockpit](https://cockpit-project.org/) page for a Jellyfin server:
-what is playing, the library, recent activity, and users, with one action to
-disconnect a device. It uses Jellyfin's HTTP API on the Cockpit host or another
-reachable machine. There is no background service, and nothing to build.
+A [Cockpit](https://cockpit-project.org/) page that monitors a Jellyfin server: what
+needs your attention, what is playing, who connects and from where, and what was
+played or added recently. It has two actions: disconnect a device, and restart
+Jellyfin when it asks for it. It uses Jellyfin's HTTP API on the Cockpit host or
+another reachable machine. There is no background service, and nothing to build.
 
 Built for my own Linux NAS, and shared in case it helps with yours.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: live playback, library inventory with recent activity, and users">
+  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: server health, live playback, users and library">
 </picture>
 
 *Shown with made-up data. The page follows Cockpit's light or dark theme.*
@@ -24,6 +25,10 @@ Needs Cockpit 300 or later, and a browser that supports CSS `light-dark()`
 sudoedit /etc/cockpit/jellyfin.toml
 ./deploy config-check
 ```
+
+Optional, on Debian and its derivatives: `sudo apt install geoip-bin geoip-database`
+lets the page show the country of public addresses. The lookup happens on the
+server; no address is sent anywhere.
 
 | Command | What it does |
 | --- | --- |
@@ -57,13 +62,15 @@ recent_limit = 12
 ```
 
 `active_within_seconds` is the playback activity window and `recent_limit` the
-number of recent items fetched per query. After a change, run
+number of recently played movies and episodes fetched per user (10 to 15 are used).
+After a change, run
 `./deploy config-check` and reload the page. The check applies the page's own rules
 and also verifies the file's owner and mode. It does not contact Jellyfin, so it
 cannot tell whether the key is accepted.
 
 Create an API key in Jellyfin's Dashboard (API Keys). The dashboard needs a key
-that may access global sessions, users, libraries and device revocation. **The key
+that may access sessions, users, libraries, tasks, plugins and the activity log,
+revoke devices and restart the server. **The key
 has administrative capabilities**, so protect it and rotate it if exposed.
 
 The Cockpit page must be opened by an administrator able to elevate privilege:
@@ -99,72 +106,64 @@ Security policy:
   closed before creating a connection.
 
 `active_within_seconds` (60–3600), and `recent_limit` (3–30) are validated.
-Monitoring requests use GET. Disconnect uses DELETE /Devices?id=... only.
+Monitoring requests use GET. The only others are `DELETE /Devices?id=...`
+(Disconnect) and `POST /System/Restart` (Restart).
 
 ## The page
 
-The dashboard uses three full-width panels in operational order: Live
-playback, Library inventory (including Media activity), and Users.
+- **Header:** API status, server name and version, and the last refresh.
+- **Server health:** four checks. Click one with an issue to highlight its details
+  below, which say what to do. A check that cannot be read says so.
 
-- **Header:** authenticated API status, server name and version from read-only
-  `/System/Info`, most recent successful session refresh, and Refresh button.
-- **Live playback:** only recently reported playback sessions, including paused
-  items. Each entry shows user/device, media title, playback progress and a compact
-  stream-quality line. The one-click **Disconnect** action applies to that
-  device and has no confirmation dialog.
-- **Library inventory:** an inset metric row showing movies, series/episodes
-  and albums/tracks from `/Items/Counts`. Registered accounts are counted in Users.
-- **Media activity (within Library inventory):** a single compact activity list with **All activity / Played /
-  Added** filters. Played shows a right-aligned **Overall / [user names]** selector
-  on a compact second filter row directly beneath the right-aligned activity
-  type controls. User choices come from
-  the registered accounts whose history is queried (up to 30); the row
-  scrolls horizontally if necessary. Selecting a name filters only that user's
-  recorded plays. All three views display five activity entries in the same
-  fixed-height canvas with identical vertical alignment, without content jumping
-  when switching filters. Each entry has one title line and one contextual line,
-  sorted newest-first, with long titles available on hover.
-  A played item is represented by its most recent `LastPlayedDate` for that
-  user, not a complete playback-event ledger. Added items use `DateCreated`
-  and the admin-scoped `/Items/Latest` query.
-- **Users:** one row per registered account with conservatively interpreted
-  Playing / Paused / Recently active / No recent session / Never active status,
-  compact relative last-seen time, and the *same* per-device Disconnect action
-  for each eligible session (one user can have several devices). Last seen is
-  based on Jellyfin activity, not verified online presence.
-  Click a column header to sort by it, and again to reverse the order.
+  | Check | Becomes an issue when |
+  | --- | --- |
+  | Server | Jellyfin has changes waiting for a restart |
+  | Scheduled tasks | the last run of a task failed |
+  | Plugins | a plugin malfunctions or is not supported |
+  | Sign-ins | in 24 hours, 5 failures for one account, or 3 accounts tried from one address |
 
-Sessions refresh every 15 seconds; user metadata every minute; library, recent
-content and watched items every 5 minutes. Polling pauses when the page is hidden.
-Per-user history queries are capped at 30 accounts with 3 concurrent requests.
+- **Live playback:** recently reported sessions, including paused ones, with the
+  progress and stream quality.
+- **Users:** one row per account, with its activity, devices and addresses. `LAN` is
+  a private address, `VPN` one of Tailscale's, and a country code a public one;
+  `WAN` means the country is unknown. Countries are estimates. A greyed address is
+  the last one Jellyfin logged for someone who is not connected.
+- **Library:** the number of movies, series and albums, then what was recently played
+  (by everyone or one user) and recently added. Songs are grouped by album, under
+  the album artist, and the episodes of a season added within a day share a row.
 
-The only modifying API operation is per-device access revocation. The extension
-never modifies Jellyfin configuration, media files, ZFS storage, or Nginx.
+Jellyfin keeps only the last play of each item and user, so the played list is not a
+complete history. Account names are found in the text of failed sign-ins, because
+Jellyfin logs no account with them.
+
+Sessions refresh every 15 seconds; health and users every minute; the library and
+the last known addresses every 5 minutes. Polling pauses when the page is hidden,
+and nothing is recorded or sent while it is closed. Per-user history queries are
+capped at 30 accounts with 3 concurrent requests.
 
 ## Testing and removal
 
-The tests check the package structure, configuration, installer, and that the only
-write action is the device disconnection. They use made-up data, so they do not
-guarantee compatibility with every Jellyfin release.
+The tests check the package structure, configuration, installer, health rules, and
+that the only write actions are the device disconnection and the restart. They use
+made-up data, so they do not guarantee compatibility with every Jellyfin release.
 
 `./deploy remove` keeps `/etc/cockpit/jellyfin.toml`. Delete it yourself if you no
 longer need the API key, and revoke the key in Jellyfin.
 
-## Disconnect behaviour
+## The two actions
 
-The dashboard offers **Disconnect** in Live playback and Users only
-when the API exposes an active session with a usable `DeviceId`. Clicking it
-immediately sends `DELETE /Devices?id=<DeviceId>` through the configured Cockpit
-HTTP bridge, using the configured administrator API key. **There is no
-confirmation dialog.** The button is disabled while the request is pending,
-and the session list is refreshed after a successful response. The action
-revokes *the device's* authentication, possibly affecting other Jellyfin users
-signed in on that same device, but does not delete Jellyfin user accounts.
-Clients may take time to notice revocation or disappear from session listings;
-existing playback is not guaranteed to stop immediately.
+**Disconnect** appears for a session with a usable `DeviceId`. It immediately sends
+`DELETE /Devices?id=<DeviceId>`; **there is no confirmation dialog.** It revokes
+*the device's* authentication, which may affect other Jellyfin users signed in on
+that same device, but does not delete accounts. Clients may take time to notice, and
+playback may not stop immediately. Someone who knows the password can sign in again:
+change it in Jellyfin if you suspect misuse.
 
-This is the only write action. If the API key is not allowed to do it, the page
-reports the 401/403 error.
+**Restart Jellyfin** appears only when Jellyfin reports a pending restart. It asks
+for confirmation and says how many streams it interrupts, then waits up to two
+minutes for the server to come back.
+
+If the API key is not allowed to do either, the page reports the error.
 
 ## License
 
