@@ -15,16 +15,18 @@ Needs Cockpit 300 or later, and a browser that supports CSS `light-dark()`
 ```sh
 ./deploy install
 sudoedit /etc/cockpit/jellyfin.toml
+./deploy config-check
 ```
 
 | Command | What it does |
 | --- | --- |
 | `./deploy install` | Installs or updates the page. |
 | `./deploy status` | Says whether the installed page matches this checkout. |
+| `./deploy config-check [file]` | Checks the installed configuration, or the given file. Needs Node.js. |
 | `./deploy remove` | Removes the page and keeps the configuration. |
 | `./deploy test` | Runs the tests. Needs Python 3 and Node.js. |
 
-`install` and `remove` ask for `sudo` themselves. The page is installed in
+`install`, `remove` and `config-check` (without a file) ask for `sudo` themselves. The page is installed in
 `/usr/local/share/cockpit/jellyfin/`. Each install replaces that whole directory,
 so don't keep your own files there.
 
@@ -48,8 +50,10 @@ recent_limit = 12
 ```
 
 `active_within_seconds` is the playback activity window and `recent_limit` the
-number of recent items fetched per query. Reload the page after a change: it
-reports invalid settings.
+number of recent items fetched per query. After a change, run
+`./deploy config-check` and reload the page. The check applies the page's own rules
+and also verifies the file's owner and mode. It does not contact Jellyfin, so it
+cannot tell whether the key is accepted.
 
 Create an API key in Jellyfin's Dashboard (API Keys). The dashboard needs a key
 that may access global sessions, users, libraries and device revocation. **The key

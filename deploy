@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install, update, check or remove the Jellyfin page of Cockpit.
+# Install, update, check or remove the Jellyfin page of Cockpit, or check its settings.
 # Only the page's own directory is replaced; the configuration is kept.
 set -eu
 umask 022
@@ -11,7 +11,7 @@ config=$prefix/etc/cockpit/jellyfin.toml
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-# Install and remove re-run themselves through sudo; test installations never do.
+# Install, remove and config-check re-run themselves through sudo; test installations never do.
 as_root() {
   [ -n "$prefix" ] || [ "$(id -u)" -eq 0 ] || exec sudo -- "$here/deploy" "$1"
 }
@@ -58,6 +58,15 @@ show_status() {
   fi
 }
 
+# Without a path, check the installed file, including its ownership and mode.
+check_config() {
+  command -v node >/dev/null || die "Node.js is needed to check the configuration"
+  if [ -n "$1" ]; then node "$here/config-check.js" "$1"
+  elif [ -n "$prefix" ]; then node "$here/config-check.js" "$config"
+  else node "$here/config-check.js" "$config" root
+  fi
+}
+
 run_tests() {
   [ "$(id -u)" -ne 0 ] || die "Run ./deploy test as your ordinary user, not as root"
   command -v node >/dev/null || die "Node.js is needed for the tests"
@@ -75,6 +84,7 @@ case ${1:-} in
   install) as_root install; install_page ;;
   remove) as_root remove; remove_page ;;
   status) show_status ;;
+  config-check) [ -n "${2:-}" ] || as_root config-check; check_config "${2:-}" ;;
   test) run_tests ;;
-  *) echo "Usage: ./deploy install|status|remove|test"; [ "${1:-}" = help ] || exit 2 ;;
+  *) echo "Usage: ./deploy install|status|remove|test|config-check [file]"; [ "${1:-}" = help ] || exit 2 ;;
 esac

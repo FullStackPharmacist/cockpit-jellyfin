@@ -16,8 +16,8 @@ class DeployTests(unittest.TestCase):
         self.package = self.root / 'usr/local/share/cockpit/jellyfin'
         self.config = self.root / 'etc/cockpit/jellyfin.toml'
 
-    def deploy(self, action, ok=True):
-        done = subprocess.run([str(ROOT / 'deploy'), action], capture_output=True, text=True,
+    def deploy(self, *arguments, ok=True):
+        done = subprocess.run([str(ROOT / 'deploy'), *arguments], capture_output=True, text=True,
                               env={**os.environ, 'COCKPIT_DEPLOY_TEST_ROOT': str(self.root)})
         self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -70,6 +70,27 @@ class DeployTests(unittest.TestCase):
         self.assertIn('symbolic link', self.deploy('install', ok=False))
         self.assertEqual(target.read_text(), 'keep')
         self.assertFalse(self.package.exists())
+
+    def test_config_check(self):
+        self.assertIn('INVALID', self.deploy('config-check', ok=False), 'missing file')
+        self.deploy('install')
+        self.assertIn('valid Jellyfin API key', self.deploy('config-check', ok=False), 'placeholder')
+        key = 'ABCDEFGHIJKLMNOPQRSTUVWX'
+        valid = self.config.read_text().replace('REPLACE_WITH_JELLYFIN_API_KEY', key)
+        self.config.write_text(valid)
+        output = self.deploy('config-check')
+        self.assertIn('Configuration OK', output)
+        self.assertNotIn(key, output)
+
+        other = self.root / 'other file.toml'
+        other.write_text(valid.replace('127.0.0.1', 'media.example'))
+        output = self.deploy('config-check', str(other), ok=False)
+        self.assertIn('Remote HTTP requires', output)
+        self.assertNotIn(key, output)
+        other.write_text(valid.replace('recent_limit = 12', 'recent_limit = 99'))
+        output = self.deploy('config-check', str(other))
+        self.assertIn('WARNING: Invalid display.recent_limit', output)
+        self.assertIn('Configuration OK', output)
 
 
 if __name__ == '__main__':
