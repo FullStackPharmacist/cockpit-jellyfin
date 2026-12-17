@@ -7,6 +7,13 @@ reachable machine. There is no background service, and nothing to build.
 
 Built for my own Linux NAS, and shared in case it helps with yours.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: live playback, library inventory with recent activity, and users">
+</picture>
+
+*Shown with made-up data. The page follows Cockpit's light or dark theme.*
+
 ## Installation
 
 Needs Cockpit 300 or later, and a browser that supports CSS `light-dark()`
