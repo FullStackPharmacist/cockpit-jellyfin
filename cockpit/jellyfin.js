@@ -171,7 +171,8 @@
       return row;
     });
     clearAndAppend($("health-issues"), rows.length ? rows :
-      [empty(unknown ? "Nothing found in the checks that worked." : "Nothing needs your attention.")]);
+      [empty(unknown === checks.length ? `No check could be read.${$("service").hidden ? "" : " Open Service above to see whether Jellyfin is running."}` :
+        unknown ? "Nothing found in the checks that worked." : "Nothing needs your attention.")]);
     target?.focus?.();
   }
   // The restart asks first, in place, and says how many streams it interrupts.
@@ -546,8 +547,18 @@
     await refreshUsers();
     await Promise.allSettled([refreshSessions(), refreshHealth(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
   }
+  // Starting, stopping and logs belong to Cockpit's Services page: link to it when the service is here.
+  const SERVICE = "jellyfin.service";
+  async function findService() {
+    try {
+      const found = await cockpit.spawn(["/usr/bin/systemctl", "show", SERVICE, "--property=LoadState", "--value"], {err: "message"});
+      $("service").hidden = found.trim() !== "loaded";
+    } catch (_) { /* No systemd: no link. */ }
+    renderHealth();
+  }
   async function initialLoad() {
     if (!window.cockpit || !M || !H || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
+    void findService();
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
       // stat reports symlink metadata (no -L), so links also fail this check.
@@ -592,6 +603,7 @@
     every(60, refreshUsers, refreshHealth);
     every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
   }
+  $("service").addEventListener("click", () => cockpit.jump(`/system/services#/${SERVICE}`, cockpit.transport?.host));
   $("played-by").addEventListener("change", () => { state.selectedUser = $("played-by").value; renderLibrary(); });
   $("refresh").addEventListener("click", async () => {
     if (!state.api) return;

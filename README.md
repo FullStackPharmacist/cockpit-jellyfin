@@ -29,6 +29,8 @@ It can change only two things:
 - **Disconnect** signs a device out, immediately and without confirmation. Someone who knows the password can sign in again.
 - **Restart Jellyfin** appears only when a restart is needed, and asks first.
 
+To start or stop Jellyfin or read its logs, the **Service** button opens it in Cockpit's Services page. It appears when `jellyfin.service` exists on that machine.
+
 Limits:
 
 - It needs a Jellyfin API key, which has full administrator rights. The key is stored in a file only root can read, and is held in your browser's memory while the page is open.

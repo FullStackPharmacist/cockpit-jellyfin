@@ -15,7 +15,7 @@ model = (assets / 'jellyfin-model.js').read_text()
 css = (assets / 'jellyfin.css').read_text()
 for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-config.js'):
     assert filename in html
-for view in ('health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
+for view in ('service', 'health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
              'played', 'played-by', 'added',
              'movies', 'series', 'episodes', 'albums', 'tracks', 'connection',
              'server-meta', 'users-count', 'library-note', 'action-feedback'):
@@ -25,8 +25,11 @@ for forbidden in ('fetch(', 'XMLHttpRequest', '.post(', '.put(',
                   'state.api.delete(', 'localStorage', 'sessionStorage', 'eval(', 'innerHTML',
                   'api_key=', 'api_key: "'):
     assert forbidden not in runtime_app, forbidden
-assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 2
+assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 3
 assert '["/usr/bin/stat", "-c", "%u:%g %a"' in app
+# The service is only looked up; Cockpit's own page manages it.
+assert '["/usr/bin/systemctl", "show", SERVICE,' in app and app.count('systemctl') == 1
+assert 'cockpit.jump(`/system/services#/${SERVICE}`' in app
 # Country lookups stay on this server and need no privilege.
 assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 2
 assert 'cockpit.http(' in app and 'cockpit.file(' in app

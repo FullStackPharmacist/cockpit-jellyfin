@@ -55,11 +55,14 @@ let sessions = [
     LastActivityDate: ago(0), NowPlayingItem: {Name: "Film"}},
   {UserId: "alice", Id: "2", DeviceId: "web", DeviceName: "Web", RemoteEndPoint: "8.8.4.4", IsActive: true, LastActivityDate: ago(1)}];
 let info = {ServerName: "Test", Version: "1", HasPendingRestart: false}, plugins = [{Name: "One", Status: "Active"}];
+let serviceState = "loaded", down = false;
+const jumps = [];
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
 const api = {
   get: async (route, params = {}) => {
     requests.push({route, params});
+    if (down) throw Error("connection refused");
     switch (route) {
       case "/Users": return JSON.stringify(users);
       case "/Sessions": return JSON.stringify(sessions);
@@ -88,6 +91,7 @@ const api = {
 const cockpit = {
   spawn: async command => {
     if (command[0] === "/usr/bin/stat") return "0:0 600";
+    if (command[0] === "/usr/bin/systemctl") return `${serviceState}\n`;
     spawned.push(command);
     // Slower than the API, so that requests for other addresses arrive meanwhile.
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
@@ -95,7 +99,9 @@ const cockpit = {
     return "GeoIP Country Edition: US, United States";
   },
   file: () => ({read: async () => "mock config", close() {}}),
-  http: () => api
+  http: () => api,
+  transport: {host: "nas"},
+  jump: (...target) => jumps.push(target)
 };
 const window = {
   cockpit, addEventListener() {},
@@ -212,11 +218,29 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.equal($("action-feedback").textContent, "Jellyfin restarted.");
   assert.doesNotMatch(text($("health-issues")), /Restart needed/);
 
+  // The service is managed in Cockpit's own page, which matters most when Jellyfin is down.
+  assert.equal($("service").hidden, false);
+  $("service").click();
+  assert.deepEqual(jumps, [["/system/services#/jellyfin.service", "nas"]]);
+  down = true;
+  await refresh();
+  assert.equal($("connection").textContent, "API unavailable");
+  assert.match(text($("health-issues")), /No check could be read\. Open Service above/);
+  down = false;
+  await refresh();
+
   // Without GeoIP, public addresses stay visible and a note says what to install.
   geoip = false;
   sessions = [{...sessions[1], RemoteEndPoint: "1.1.1.1"}];
   await refresh();
   assert.match(text($("users")), /WAN\|1\.1\.1\.1/);
   assert.equal($("geoip-note").hidden, false);
+
+  // No such service on this machine: no link to it. Load the page again to check.
+  serviceState = "not-found";
+  $("service").hidden = true;
+  vm.runInNewContext(fs.readFileSync(path.join(assets, "jellyfin.js"), "utf8"), sandbox);
+  await settle();
+  assert.equal($("service").hidden, true);
   console.log("Page tests passed: library, users, health and restart.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
