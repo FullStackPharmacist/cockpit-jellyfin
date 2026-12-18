@@ -1,5 +1,5 @@
 "use strict";
-// Check jellyfin.toml with the page's own parser and rules: ./deploy config-check
+// Check cockpit-jellyfin.toml with the page's own parser and rules: ./deploy config-check
 // Usage: node config-check.js FILE [root]   ("root": also require root:root 0600)
 // Never prints the API key.
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");

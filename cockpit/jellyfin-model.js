@@ -169,7 +169,7 @@
   function validateConfig(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid Jellyfin configuration object.");
     if (typeof data.api_key !== "string" || data.api_key.startsWith("REPLACE_") || !/^[a-zA-Z0-9_-]{16,256}$/.test(data.api_key))
-      throw Error("Configure a valid Jellyfin API key in /etc/cockpit/jellyfin.toml.");
+      throw Error("Configure a valid Jellyfin API key in /etc/cockpit/cockpit-jellyfin.toml.");
     for (const key of ["allow_insecure_connections", "allow_untrusted_certificates"])
       if (data[key] !== undefined && typeof data[key] !== "boolean")
         throw Error(`Invalid server.${key}; expected true or false.`);

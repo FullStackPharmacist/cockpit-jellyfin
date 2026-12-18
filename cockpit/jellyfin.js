@@ -563,13 +563,13 @@
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
       // stat reports symlink metadata (no -L), so links also fail this check.
       const permissions = await cockpit.spawn(["/usr/bin/stat", "-c", "%u:%g %a",
-        "/etc/cockpit/jellyfin.toml"], {superuser: "require", err: "message"});
+        "/etc/cockpit/cockpit-jellyfin.toml"], {superuser: "require", err: "message"});
       if (permissions.trim() !== "0:0 600") throw Error("Unsafe configuration ownership or permissions (expected root:root 0600).");
       // The admin's root-only key is never stored in static assets or localStorage.
-      const file = cockpit.file("/etc/cockpit/jellyfin.toml", {superuser: "require"});
+      const file = cockpit.file("/etc/cockpit/cockpit-jellyfin.toml", {superuser: "require"});
       let content;
       try { content = await file.read(); } finally { file.close(); }
-      if (content === null) throw Error("Missing /etc/cockpit/jellyfin.toml.");
+      if (content === null) throw Error("Missing /etc/cockpit/cockpit-jellyfin.toml.");
       const parsed = window.JellyfinConfig.settings(window.JellyfinConfig.parseToml(content));
       state.config = M.validateConfig(parsed.settings);
       // The URL and both security exceptions are validated before any key is sent.
@@ -592,7 +592,7 @@
         ? "Administrator access is required to read the Jellyfin configuration."
         : (/^(?:Invalid Jellyfin URL|Jellyfin URL must|Remote HTTP requires|Invalid server\.)/.test(reason)
           ? reason : (/config|api key|active_within|recent_limit|missing|json/i.test(reason)
-            ? "Check /etc/cockpit/jellyfin.toml and its API key (root-only file)." : "Cannot load Jellyfin configuration."));
+            ? "Check /etc/cockpit/cockpit-jellyfin.toml and its API key (root-only file)." : "Cannot load Jellyfin configuration."));
       setNotice(message); return;
     }
     await refreshAll();

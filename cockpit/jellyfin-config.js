@@ -1,5 +1,5 @@
 "use strict";
-/* Read the deliberately small scalar subset of TOML used by jellyfin.toml.
+/* Read the deliberately small scalar subset of TOML used by cockpit-jellyfin.toml.
  * Unsupported constructs fail explicitly rather than silently misinterpreting
  * credentials. This module never fetches files.
  */

@@ -1,4 +1,4 @@
-# /etc/cockpit/jellyfin.toml
+# /etc/cockpit/cockpit-jellyfin.toml
 # Root-owned settings of the Cockpit Jellyfin page (mode 0600).
 # The installer copies this template on first install and never changes it afterwards.
 # The page reads it when it loads, and says so if a value is invalid.

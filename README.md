@@ -51,7 +51,7 @@ cd cockpit-jellyfin
 Create an API key in Jellyfin's Dashboard, under API Keys, and add it to the configuration:
 
 ```sh
-sudoedit /etc/cockpit/jellyfin.toml
+sudoedit /etc/cockpit/cockpit-jellyfin.toml
 ```
 
 The file explains each setting. If Jellyfin runs on another machine, use HTTPS: plain HTTP is refused unless you allow it, because it would expose the key.
@@ -72,7 +72,7 @@ To update, run `git pull`, then `./deploy install`. Your configuration is kept.
 
 ```sh
 ./deploy remove
-sudo rm /etc/cockpit/jellyfin.toml
+sudo rm /etc/cockpit/cockpit-jellyfin.toml
 ```
 
 Then delete the API key in Jellyfin.

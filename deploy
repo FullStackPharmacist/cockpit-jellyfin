@@ -7,7 +7,9 @@ umask 022
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 prefix=${COCKPIT_DEPLOY_TEST_ROOT:-}
 package=$prefix/usr/local/share/cockpit/jellyfin
-config=$prefix/etc/cockpit/jellyfin.toml
+config=$prefix/etc/cockpit/cockpit-jellyfin.toml
+# The configuration's name until December 2026: install moves it to the current one.
+former_config=$prefix/etc/cockpit/jellyfin.toml
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -25,7 +27,11 @@ check_package() {
 
 install_page() {
   check_package
-  [ ! -L "$config" ] || die "$config is a symbolic link"
+  for file in "$config" "$former_config"; do
+    [ ! -L "$file" ] || die "$file is a symbolic link"
+  done
+  [ ! -e "$config" ] || [ ! -e "$former_config" ] ||
+    die "Both $former_config and $config exist: keep only the one to use"
   mkdir -p "${package%/*}" "${config%/*}"
   # Copy next to the current version, then swap: a failed copy changes nothing.
   stage=$(mktemp -d "${package%/*}/.jellyfin.XXXXXX")
@@ -35,9 +41,12 @@ install_page() {
   chmod 644 "$stage"/*
   rm -rf "$package"
   mv "$stage" "$package"
-  if [ ! -e "$config" ]; then
+  if [ -e "$former_config" ]; then
+    mv "$former_config" "$config"
+    echo "Moved /etc/cockpit/jellyfin.toml to /etc/cockpit/cockpit-jellyfin.toml."
+  elif [ ! -e "$config" ]; then
     (umask 077 && cp "$here/config.example.toml" "$config")
-    echo "Created /etc/cockpit/jellyfin.toml: set the server address and API key there."
+    echo "Created /etc/cockpit/cockpit-jellyfin.toml: set the server address and API key there."
   fi
   # The file holds an administrator API key: the page refuses anything less strict.
   chmod 600 "$config"
@@ -48,7 +57,7 @@ install_page() {
 remove_page() {
   check_package
   rm -rf "$package"
-  echo "Jellyfin page removed. /etc/cockpit/jellyfin.toml, with its API key, is kept."
+  echo "Jellyfin page removed. /etc/cockpit/cockpit-jellyfin.toml, with its API key, is kept."
 }
 
 show_status() {

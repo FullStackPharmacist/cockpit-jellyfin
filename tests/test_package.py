@@ -33,7 +33,7 @@ assert 'cockpit.jump(`/system/services#/${SERVICE}`' in app
 # Country lookups stay on this server and need no privilege.
 assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 2
 assert 'cockpit.http(' in app and 'cockpit.file(' in app
-assert '/etc/cockpit/jellyfin.toml' in app
+assert '/etc/cockpit/cockpit-jellyfin.toml' in app
 assert 'superuser: "require"' in app and '...state.config.connection' in app
 assert '"X-Emby-Token"' not in app
 assert 'MediaBrowser Client="Cockpit", Device="NAS", DeviceId="nas-jellyfin", Version="1.0", Token="${state.config.api_key}"' in app

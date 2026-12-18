@@ -14,7 +14,8 @@ class DeployTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.package = self.root / 'usr/local/share/cockpit/jellyfin'
-        self.config = self.root / 'etc/cockpit/jellyfin.toml'
+        self.config = self.root / 'etc/cockpit/cockpit-jellyfin.toml'
+        self.former_config = self.root / 'etc/cockpit/jellyfin.toml'
 
     def deploy(self, *arguments, ok=True):
         done = subprocess.run([str(ROOT / 'deploy'), *arguments], capture_output=True, text=True,
@@ -68,8 +69,27 @@ class DeployTests(unittest.TestCase):
         target.write_text('keep')
         self.config.symlink_to(target)
         self.assertIn('symbolic link', self.deploy('install', ok=False))
+        self.config.rename(self.former_config)
+        self.assertIn('symbolic link', self.deploy('install', ok=False))
         self.assertEqual(target.read_text(), 'keep')
         self.assertFalse(self.package.exists())
+
+    def test_configuration_under_the_former_name_is_moved(self):
+        self.deploy('install')
+        self.config.write_text('# mine\n')
+        self.config.rename(self.former_config)
+        self.assertIn('Moved', self.deploy('install'))
+        self.assertEqual(self.config.read_text(), '# mine\n')
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.former_config.exists())
+        self.assertNotIn('Moved', self.deploy('install'))
+
+        # Two files: which one to use is not for the installer to guess.
+        self.former_config.write_text('# other\n')
+        (self.package / 'jellyfin.js').write_text('older release')
+        self.assertIn('keep only the one', self.deploy('install', ok=False))
+        self.assertEqual((self.config.read_text(), self.former_config.read_text()), ('# mine\n', '# other\n'))
+        self.assertEqual((self.package / 'jellyfin.js').read_text(), 'older release', 'nothing is changed')
 
     def test_config_check(self):
         self.assertIn('INVALID', self.deploy('config-check', ok=False), 'missing file')
