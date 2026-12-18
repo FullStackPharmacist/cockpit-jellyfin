@@ -30,6 +30,8 @@ assert '["/usr/bin/stat", "-c", "%u:%g %a"' in app
 # The service is only looked up; Cockpit's own page manages it.
 assert '["/usr/bin/systemctl", "show", SERVICE,' in app and app.count('systemctl') == 1
 assert 'cockpit.jump(`/system/services#/${SERVICE}`' in app
+# Cockpit ignores any other spelling of this key, and the minimum version with it.
+assert json.loads((base / 'cockpit/manifest.json').read_text())['requires'] == {'cockpit': '300'}
 # Text is shown in full: nothing is cut off, so no tooltip repeats it.
 assert not re.search(r'\.title = |\btitle=', app + (base / 'cockpit/index.html').read_text())
 assert 'ellipsis' not in ''.join(path.read_text() for path in (base / 'cockpit').glob('*.css'))
