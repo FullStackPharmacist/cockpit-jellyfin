@@ -54,14 +54,16 @@ Create an API key in Jellyfin's Dashboard, under API Keys, and add it to the con
 sudoedit /etc/cockpit/cockpit-jellyfin.toml
 ```
 
-The file explains each setting. If Jellyfin runs on another machine, use HTTPS: plain HTTP is refused unless you allow it, because it would expose the key.
+The file explains each setting, including the base URL if your Jellyfin has one. If Jellyfin runs on another machine, use HTTPS: plain HTTP is refused unless you allow it, because it would expose the key.
+
+If Jellyfin is behind a reverse proxy, add the proxy to **Known proxies** in Jellyfin's networking settings. Jellyfin then reports the real address of each client instead of the proxy's.
 
 Then open Jellyfin in Cockpit's menu. The page reports invalid settings.
 
 Optional:
 
 ```sh
-sudo apt install geoip-bin geoip-database   # shows the country of public addresses
+sudo apt install geoip-bin geoip-database   # old GeoIP database, shows the country of public addresses
 ./deploy config-check                       # checks the configuration, needs Node.js
 ./deploy test                               # runs the tests, needs Node.js and Python 3
 ```
@@ -79,6 +81,6 @@ Then delete the API key in Jellyfin.
 
 ## Status
 
-Written with AI assistance. Tested with Jellyfin 12.4.0 and Cockpit 374 on one Debian 13 system so far; reports from other systems are welcome.
+Written with AI assistance. Tested with Jellyfin 12.4.x and Cockpit 374 on one Debian 13 system so far; reports from other systems are welcome.
 
 Licensed under [GPL-3.0-or-later](LICENSE).

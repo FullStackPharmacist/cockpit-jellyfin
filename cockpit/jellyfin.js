@@ -44,7 +44,7 @@
     const id = session && session.DeviceId;
     // IDs are transmitted only as an encoded query parameter, never interpolated into a path.
     return typeof id === "string" && id.length > 0 && id.length <= 256 &&
-      !/[\x00-\x1f\x7f]/.test(id) && id !== "nas-jellyfin" ? id : null;
+      !/[\x00-\x1f\x7f]/.test(id) && id !== "cockpit-jellyfin" ? id : null;
   }
   function disconnectButton(session) {
     const id = deviceId(session);
@@ -52,7 +52,6 @@
     const button = node("button", "disconnect-button", "Disconnect");
     const label = `${session.UserName || "User"} (${session.DeviceName || session.Client || "device"})`;
     button.type = "button";
-    button.title = `Revoke the Jellyfin device access for ${label}`;
     button.setAttribute("aria-label", `Disconnect ${label}`);
     button.disabled = state.pendingDevices.has(id);
     button.addEventListener("click", () => { void disconnectDevice(id, label); });
@@ -274,10 +273,7 @@
   function origin(ip, past) {
     if (!ip) return node("span", "muted", "—");
     const kind = H.network(ip), country = kind === "WAN" ? state.countries.get(ip) : null;
-    const meaning = country && country.code ? `${country.name} (estimated)` :
-      {LAN: "Local network", VPN: "Tailscale", WAN: "Public address, country unknown"}[kind];
     const element = node("span", `origin${past ? " past" : ""}`);
-    element.title = past ? `Last known address · ${meaning}` : meaning;
     element.append(node("span", `badge${kind === "VPN" ? " vpn" : ""}`, country && country.code || kind), node("span", "", ip));
     return element;
   }
@@ -305,9 +301,7 @@
       const details = node("div", "playing-details");
       const heading = node("div", "playing-title-row");
       const title = node("strong", "playing-item-title", entry.item);
-      title.title = entry.item;
       const audience = node("small", "playing-audience", `${entry.user} (${entry.device})`);
-      audience.title = `${entry.user} (${entry.device})`;
       heading.append(title, audience);
       details.append(heading);
       if (entry.progress !== null) {
@@ -327,9 +321,7 @@
       const properties = [status, method, ...entry.quality.map(field => `${field.label} ${field.value}`)];
       properties.forEach((property, index) => {
         if (index) metrics.append(node("span", "playback-separator", "·"));
-        const metric = node("span", "playback-metric", property);
-        metric.title = property;
-        metrics.append(metric);
+        metrics.append(node("span", "playback-metric", property));
       });
       details.append(metrics);
       const button = disconnectButton(entry);
@@ -403,13 +395,8 @@
       const live = status === "Playing" || status === "Paused";
       const activity = node("td", live ? `state-${status.toLowerCase()}` : "last-seen",
         live ? status : lastSeen ? relativeTime(new Date(lastSeen).toISOString()) : "Never");
-      if (lastSeen) activity.title = new Date(lastSeen).toLocaleString();
       row.append(name, activity,
-        column("wide-only", devices.length ? devices.map(s => {
-          const label = node("span", "device-name", deviceName(s));
-          label.title = deviceName(s);
-          return label;
-        }) : [dash()]),
+        column("wide-only", devices.length ? devices.map(s => node("span", "device-name", deviceName(s))) : [dash()]),
         column("wide-only", devices.length ? devices.map(s => origin(H.address(s.RemoteEndPoint))) : [origin(known && known.ip, true)]),
         column("session-action", devices.length ? devices.map(s => disconnectButton(s) || dash()) : [dash()]));
       rows.push(row);
@@ -425,13 +412,9 @@
   }
   function libraryRow(entry) {
     const row = node("div", "activity-row"), info = node("div", "activity-info");
-    const title = node("strong", "activity-title", entry.title), detail = node("small", "activity-subtitle", entry.detail);
-    title.title = entry.title;
-    detail.title = entry.detail;
-    info.append(title, detail);
+    info.append(node("strong", "activity-title", entry.title), node("small", "activity-subtitle", entry.detail));
     const date = new Date(entry.stamp), time = node("time", "activity-time", relativeTime(date.toISOString()));
     time.dateTime = date.toISOString();
-    time.title = date.toLocaleString();
     row.append(node("span", "activity-kind", entry.kind), info, time);
     return row;
   }
@@ -575,8 +558,13 @@
       // The URL and both security exceptions are validated before any key is sent.
       // Jellyfin's supported MediaBrowser authentication; the API key has
       // already been validated against characters unsafe in HTTP headers.
-      const authorization = `MediaBrowser Client="Cockpit", Device="NAS", DeviceId="nas-jellyfin", Version="1.0", Token="${state.config.api_key}"`;
-      state.api = cockpit.http({...state.config.connection, headers: {Authorization: authorization}});
+      const authorization = `MediaBrowser Client="Cockpit", Device="Cockpit", DeviceId="cockpit-jellyfin", Version="1.0", Token="${state.config.api_key}"`;
+      const http = cockpit.http({...state.config.connection, headers: {Authorization: authorization}});
+      // Jellyfin's base URL, if it has one, comes before every path.
+      const {base} = state.config;
+      state.api = {get: (path, params) => http.get(base + path, params),
+        request: options => http.request({...options, path: base + options.path})};
+      $("source").textContent = `Jellyfin API at ${state.config.url}`;
       // Keep the key in memory only while the page is open.
       const securityNotices = [];
       if (!state.config.connection.tls && state.config.allow_insecure_connections &&

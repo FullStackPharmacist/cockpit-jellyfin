@@ -22,7 +22,12 @@ assert.equal(config("http://127.0.0.1:8096").allow_insecure_connections, false);
 assert.equal(config("http://127.0.0.1:8096").allow_untrusted_certificates, false);
 assert.throws(() => connection("http://192.168.0.30:8096"), /Remote HTTP requires/);
 assert.throws(() => connection("http://192.168.0.30:8096", {allow_untrusted_certificates: true}), /Remote HTTP requires/);
-for (const invalid of ["", "localhost:8096", "ftp://localhost", "https://example.com/jellyfin",
+// A base URL set in Jellyfin precedes every API path.
+for (const [url, base] of [["https://example.com", ""], ["https://example.com/", ""], ["https://example.com/jellyfin", "/jellyfin"],
+  ["https://example.com/media/jellyfin/", "/media/jellyfin"]]) assert.equal(config(url).base, base);
+assert.deepEqual(connection("https://example.com/jellyfin"), connection("https://example.com"));
+assert.throws(() => connection("http://example.com/jellyfin"), /Remote HTTP requires/);
+for (const invalid of ["", "localhost:8096", "ftp://localhost", "https://example.com/a//b", "https://example.com/a%2Fb", "https://example.com/jelly fin",
   "https://user:secret@example.com", "https://example.com?token=test", "http://localhost:0",
   "http://localhost:65536", " http://localhost:8096", "http://localhost:8096\n"])
   assert.throws(() => connection(invalid), /URL/);

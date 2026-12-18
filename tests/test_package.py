@@ -15,7 +15,7 @@ model = (assets / 'jellyfin-model.js').read_text()
 css = (assets / 'jellyfin.css').read_text()
 for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-config.js'):
     assert filename in html
-for view in ('service', 'health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
+for view in ('service', 'source', 'health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
              'played', 'played-by', 'added',
              'movies', 'series', 'episodes', 'albums', 'tracks', 'connection',
              'server-meta', 'users-count', 'library-note', 'action-feedback'):
@@ -30,13 +30,16 @@ assert '["/usr/bin/stat", "-c", "%u:%g %a"' in app
 # The service is only looked up; Cockpit's own page manages it.
 assert '["/usr/bin/systemctl", "show", SERVICE,' in app and app.count('systemctl') == 1
 assert 'cockpit.jump(`/system/services#/${SERVICE}`' in app
+# Text is shown in full: nothing is cut off, so no tooltip repeats it.
+assert not re.search(r'\.title = |\btitle=', app + (base / 'cockpit/index.html').read_text())
+assert 'ellipsis' not in ''.join(path.read_text() for path in (base / 'cockpit').glob('*.css'))
 # Country lookups stay on this server and need no privilege.
 assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 2
 assert 'cockpit.http(' in app and 'cockpit.file(' in app
 assert '/etc/cockpit/cockpit-jellyfin.toml' in app
 assert 'superuser: "require"' in app and '...state.config.connection' in app
 assert '"X-Emby-Token"' not in app
-assert 'MediaBrowser Client="Cockpit", Device="NAS", DeviceId="nas-jellyfin", Version="1.0", Token="${state.config.api_key}"' in app
+assert 'MediaBrowser Client="Cockpit", Device="Cockpit", DeviceId="cockpit-jellyfin", Version="1.0", Token="${state.config.api_key}"' in app
 assert 'headers: {Authorization: authorization}' in app
 assert 'getJSON("/System/Info")' in app
 assert 'state.api.get(' in app

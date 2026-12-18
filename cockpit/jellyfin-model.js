@@ -152,8 +152,8 @@
     let url;
     try { url = new URL(urlValue); } catch (_) { throw Error("Invalid Jellyfin URL."); }
     if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password ||
-        url.pathname !== "/" || url.search || url.hash)
-      throw Error("Jellyfin URL must be an HTTP(S) server address without credentials, paths, or parameters.");
+        !/^(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(url.pathname) || url.search || url.hash)
+      throw Error("Jellyfin URL must be an HTTP(S) server address, with Jellyfin's base URL if it has one, and no credentials or parameters.");
     // Cockpit's address option expects an unbracketed IPv6 literal.
     const host = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
     const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
@@ -164,7 +164,7 @@
     const options = {address: host, port};
     // Explicit validation is needed: Cockpit does not validate local TLS by default.
     if (url.protocol === "https:") options.tls = {validate: !allowUntrusted};
-    return options;
+    return {options, base: url.pathname.replace(/\/$/, "")};
   }
   function validateConfig(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid Jellyfin configuration object.");
@@ -175,12 +175,12 @@
         throw Error(`Invalid server.${key}; expected true or false.`);
     const allow_insecure_connections = data.allow_insecure_connections === true;
     const allow_untrusted_certificates = data.allow_untrusted_certificates === true;
-    const connection = connectionOptions(data.url, allow_insecure_connections, allow_untrusted_certificates);
+    const {options: connection, base} = connectionOptions(data.url, allow_insecure_connections, allow_untrusted_certificates);
     const active = data.active_within_seconds === undefined ? 300 : data.active_within_seconds;
     const limit = data.recent_limit === undefined ? 12 : data.recent_limit;
     if (!Number.isInteger(active) || active < 60 || active > 3600) throw Error("active_within_seconds must be 60–3600.");
     if (!Number.isInteger(limit) || limit < 3 || limit > 30) throw Error("recent_limit must be 3–30.");
-    return {url: data.url, connection, allow_insecure_connections, allow_untrusted_certificates,
+    return {url: data.url, connection, base, allow_insecure_connections, allow_untrusted_certificates,
       api_key: data.api_key, active_within_seconds: active, recent_limit: limit};
   }
   root.JellyfinModel = Object.freeze({epoch, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});

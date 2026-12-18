@@ -4,7 +4,8 @@
 # The page reads it when it loads, and says so if a value is invalid.
 
 [server]
-# Jellyfin's HTTP(S) base address, local or remote (no subpath).
+# Jellyfin's HTTP(S) address, local or remote. If you set a base URL in Jellyfin's
+# networking settings, add it here too: "https://example.org/jellyfin".
 url = "http://127.0.0.1:8096"
 # Permit unencrypted HTTP outside the local loopback interface.
 allow_insecure_connections = false

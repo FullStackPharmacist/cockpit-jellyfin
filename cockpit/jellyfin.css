@@ -29,7 +29,7 @@ button.health-check[aria-pressed="true"]{box-shadow:0 0 0 1px var(--level)}
 .list-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px;margin-bottom:4px}.list-head h3{margin:0;font-size:14px}
 select{font:inherit;font-size:12px;max-width:170px;padding:5px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text)}
 select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.activity-row{height:50px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--border);min-width:0}.activity-row:last-child{border-bottom:0}.activity-kind{flex:0 0 40px;font-size:11px;color:var(--muted)}.activity-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.activity-title{font-size:13px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.activity-subtitle{font-size:11px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.activity-time{flex:none;font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}.activity-list>.muted{padding:14px 0}
+.activity-row{min-height:50px;padding:6px 0;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--border);min-width:0}.activity-row:last-child{border-bottom:0}.activity-kind{flex:0 0 40px;font-size:11px;color:var(--muted)}.activity-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.activity-title{font-size:13px;font-weight:600;overflow-wrap:anywhere}.activity-subtitle{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.activity-time{flex:none;font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}.activity-list>.muted{padding:14px 0}
 /* Inventory owns only its spacing below the row. */
 .inventory{margin-bottom:14px}
 .inventory small span{display:inline;color:inherit}
@@ -37,7 +37,8 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .user-name{font-weight:600}.users-table th:last-child,.session-action{text-align:right}.session-action .device-line{justify-content:flex-end}
 .last-seen{white-space:nowrap}
 .device-line{display:flex;align-items:center;min-height:32px;gap:8px;white-space:nowrap}
-.device-name{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+/* Two lines fill a device line exactly, so the next columns stay aligned. */
+.device-name{max-width:220px;line-height:16px;white-space:normal;overflow-wrap:anywhere}
 .tag{display:inline-block;margin-left:6px;padding:3px 7px;border:1px solid var(--border);border-radius:99px;color:var(--muted);font-size:11px;font-weight:600;line-height:1;white-space:nowrap}.tag.bad{border-color:var(--error);color:var(--error)}
 .origin{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:400;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;white-space:normal}
 .origin.past{color:var(--muted)}.origin.past .badge{opacity:.65}

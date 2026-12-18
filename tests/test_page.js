@@ -59,8 +59,11 @@ let serviceState = "loaded", down = false;
 const jumps = [];
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
+// The configured address has a base URL: a request without it is an error.
+const local = route => { assert.ok(route.startsWith("/media/"), route); return route.slice("/media".length); };
 const api = {
-  get: async (route, params = {}) => {
+  get: async (requested, params = {}) => {
+    const route = local(requested);
     requests.push({route, params});
     if (down) throw Error("connection refused");
     switch (route) {
@@ -79,7 +82,8 @@ const api = {
       default: throw Error(`Unexpected API call: ${route}`);
     }
   },
-  request: async options => {
+  request: async requested => {
+    const options = {...requested, path: local(requested.path)};
     writes.push(`${options.method} ${options.path}`);
     if (options.path === "/System/Restart") {
       if (restartError) throw restartError;
@@ -108,7 +112,7 @@ const window = {
   JellyfinConfig: {
     parseToml: () => ({}),
     settings: () => ({settings: {
-      url: "http://127.0.0.1:8096", api_key: "ABCDEFGHIJKLMNOPQRSTUVWX"
+      url: "http://127.0.0.1:8096/media", api_key: "ABCDEFGHIJKLMNOPQRSTUVWX"
     }, warnings: []})
   }
 };
@@ -128,6 +132,7 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
 
 (async () => {
   await settle();
+  assert.equal($("source").textContent, "Jellyfin API at http://127.0.0.1:8096/media");
   // Library: two separate lists, songs grouped by album, and a choice of user that survives a refresh.
   assert.deepEqual(titles("played"), ["Night Ferry", "Nosferatu", "Sintel"]);
   assert.match(text($("played")), /Various Artists · 2 tracks · Alice/);
