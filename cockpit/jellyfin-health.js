@@ -99,15 +99,47 @@
     const line = String(text || "").replace(/\s+/g, " ").trim();
     return line.length > 240 ? `${line.slice(0, 239)}…` : line;
   };
-  /* data: {info, tasks, plugins, failures}, each null when it could not be read.
+  // Errors the server log recorded in the last 24 hours.
+  function databaseIssues(database, show) {
+    const issues = [];
+    if (database.healthy === false)
+      issues.push({check: "database", level: "bad", title: "The database is not responding",
+        detail: "Jellyfin's own health check reports its database as unhealthy.",
+        advice: "Check free space and errors on the disk that holds Jellyfin's data, then restart Jellyfin."});
+    const errors = database.errors || [];
+    if (errors.length) {
+      const latest = errors.reduce((a, b) => b.stamp > a.stamp ? b : a);
+      issues.push({check: "database", level: errors.length >= 3 ? "bad" : "warn", stamp: latest.stamp,
+        title: `${count(errors.length, "database error")} in 24h`,
+        detail: `The last one ${show.ago(latest.stamp)}${latest.reason ? `: ${latest.reason}` : "."}`,
+        advice: "Often a full or slow disk, or a database locked by another program. Check free space where Jellyfin keeps its data."});
+    }
+    return issues;
+  }
+  // One request failing again and again is worth a look; an odd error now and then is not.
+  function httpIssues(errors, show) {
+    const issues = [];
+    for (const group of groupBy(errors, error => `${error.method} ${error.path}`)) {
+      if (group.length < 3) continue;
+      const latest = group.reduce((a, b) => b.stamp > a.stamp ? b : a);
+      issues.push({check: "http", level: "warn", stamp: latest.stamp, title: "The same request keeps failing",
+        detail: `${group.length} of ${count(errors.length, "error")} in 24h were ${latest.method} ${latest.path}, the last one ${show.ago(latest.stamp)}${latest.reason ? `: “${latest.reason}”` : "."}`,
+        advice: "Often a bug in an app or a plugin: see whether it began after an update, and update the app that sends it."});
+    }
+    return issues;
+  }
+  /* data: {info, tasks, plugins, failures, database: {healthy, errors}, http}, each null when it could not
+   * be read, and database and http undefined while they are still being read.
    * show: {ago(stamp), place(ip), streams}. Issues come most serious first. */
   function review(data, show) {
     const issues = [], checks = [];
     const add = (key, label, source, value) => {
       const own = issues.filter(issue => issue.check === key);
-      checks.push({key, label, level: !source ? "unknown" : own.length ? own[0].level : "ok",
-        value: source ? value(own.length) : "Could not check"});
+      const level = own.some(issue => issue.level === "bad") ? "bad" : own.length ? own[0].level : "ok";
+      checks.push({key, label, level: !source ? "unknown" : level,
+        value: source ? value(own.length) : source === undefined ? "Checking…" : "Could not check"});
     };
+    const database = data.database && (data.database.healthy != null || data.database.errors) ? data.database : data.database && null;
     if (data.failures) issues.push(...signInIssues(data.failures, show));
     for (const task of data.tasks || []) {
       const result = task && task.LastExecutionResult;
@@ -127,11 +159,20 @@
       issues.push({check: "server", level: "warn", restart: true, title: "Restart needed",
         detail: "Jellyfin has changes waiting for a restart.",
         advice: show.streams ? `Restart it when nobody is watching (${count(show.streams, "active stream")} now).` : "Nobody is watching: this is a good time."});
+    if (database) issues.push(...databaseIssues(database, show));
+    if (data.http) issues.push(...httpIssues(data.http, show));
     add("server", "Server", data.info, bad => bad ? "Restart needed" : "Running normally");
+    add("database", "Database", database, () => database.healthy === false ? "Not responding" :
+      database.errors && database.errors.length ? `${database.errors.length} errors in 24h` :
+        database.healthy ? "Responding" : "No errors in 24h");
+    add("http", "HTTP errors", data.http, () => data.http.length ? `${data.http.length} in 24h` : "None in 24h");
     add("tasks", "Scheduled tasks", data.tasks, bad => bad ? `${bad} failed` : "No failures");
     add("plugins", "Plugins", data.plugins, bad => bad ? `${bad} not working` :
       `${data.plugins.filter(plugin => plugin && plugin.Status === "Active").length} active`);
     add("signins", "Sign-ins", data.failures, () => data.failures.length ? `${data.failures.length} failed in 24h` : "No failures");
+    const rank = {bad: 0, warn: 1};
+    // Restart needed stays last: its button belongs at the end.
+    issues.sort((a, b) => Boolean(a.restart) - Boolean(b.restart) || (rank[a.level] ?? 2) - (rank[b.level] ?? 2));
     return {checks, issues};
   }
   root.JellyfinHealth = Object.freeze({address, network, country, lastAddresses, failedSignIns, review, sameId, count, PER_ACCOUNT});

@@ -13,6 +13,7 @@
   <script src="table-sort.js" defer></script>
   <script src="jellyfin-model.js" defer></script>
   <script src="jellyfin-health.js" defer></script>
+  <script src="jellyfin-logs.js" defer></script>
   <script src="jellyfin.js" defer></script>
 </head>
 <body>
@@ -38,6 +39,12 @@
   <section class="panel" aria-labelledby="playing-title">
     <div class="panel-head"><h2 id="playing-title">Live playback</h2><span id="playing-count" class="section-hint">—</span></div>
     <div id="playing" class="playing-grid"><p class="muted">Loading sessions…</p></div>
+  </section>
+
+  <section class="panel" aria-labelledby="errors-title">
+    <div class="panel-head"><h2 id="errors-title">Playback errors</h2><div class="head-controls"><span id="errors-summary" class="section-hint">—</span><select id="errors-range" aria-label="Period"><option value="1">Past day</option><option value="2">Past 2 days</option><option value="3">Past 3 days</option></select></div></div>
+    <div id="errors" class="health-issues playback-errors"><p class="muted">Reading Jellyfin's logs…</p></div>
+    <p class="footnote">Covers videos and music that Jellyfin converted or repackaged. Direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never an error.</p>
   </section>
 
   <section class="panel" aria-labelledby="users-title">

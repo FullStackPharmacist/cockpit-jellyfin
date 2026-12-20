@@ -13,7 +13,7 @@ html = (assets / 'index.html').read_text()
 app = (assets / 'jellyfin.js').read_text()
 model = (assets / 'jellyfin-model.js').read_text()
 css = (assets / 'jellyfin.css').read_text()
-for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-config.js'):
+for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-logs.js', 'jellyfin-config.js'):
     assert filename in html
 for view in ('service', 'source', 'health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
              'played', 'played-by', 'added',
@@ -69,7 +69,12 @@ assert 'id="refresh"' in html.split('<div class="sticky-page-head">',1)[1].split
 assert '.sticky-page-head{position:sticky;top:0;' in (assets / 'base.css').read_text()
 assert ':root.pf-theme-dark' in (assets / 'base.css').read_text() and "style-src 'self'" in html
 assert "script-src 'self'" in html
-assert html.index('jellyfin-model.js') < html.index('jellyfin-health.js') < html.index('src="jellyfin.js"')
+assert html.index('jellyfin-model.js') < html.index('jellyfin-health.js') < html.index('jellyfin-logs.js') < html.index('src="jellyfin.js"')
+# Logs come only through Jellyfin's API: no file on this machine is read for them.
+logs = (assets / 'jellyfin-logs.js').read_text()
+assert 'cockpit.' not in logs and 'fetch(' not in logs
+assert 'state.api.get("/System/Logs/Log", {name: file.name})' in app and 'getJSON("/System/Logs")' in app
+assert 'Copyright (c) 2026 Jellyfin-Transcoding-Diag contributors' in logs and 'Permission is hereby granted' in logs
 assert '.library-lists{display:grid;grid-template-columns:repeat(auto-fit,' in css
 base_css = (assets / 'base.css').read_text()
 assert '.scope-control button{font-size:12px;padding:6px 12px;border:0;background:transparent;border-radius:6px}' in base_css
@@ -94,7 +99,8 @@ class Layout(HTMLParser):
     def handle_endtag(self, tag):
         if tag == 'section': self.current = None
 layout = Layout(); layout.feed(html)
-assert layout.panels == ['health-title', 'playing-title', 'users-title', 'library-title']
+assert layout.panels == ['health-title', 'playing-title', 'errors-title', 'users-title', 'library-title']
+assert all(i in layout.members['errors-title'] for i in ('errors', 'errors-summary', 'errors-range'))
 assert all(i in layout.members['playing-title'] for i in ('playing', 'playing-count'))
 assert all(i in layout.members['library-title'] for i in ('movies', 'series', 'episodes', 'albums', 'tracks', 'played', 'added'))
 assert all(i in layout.members['users-title'] for i in ('users','users-count'))

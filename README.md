@@ -1,10 +1,10 @@
 # Cockpit Jellyfin
 
-A [Cockpit](https://cockpit-project.org/) page that shows what needs your attention on a Jellyfin server, who is watching, and what was recently played or added.
+A [Cockpit](https://cockpit-project.org/) page that shows what needs your attention on a Jellyfin server, which playback failed and why, who is watching, and what was recently played or added.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: server health, live playback, users and library">
+  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: server health, live playback, playback errors, users and library">
 </picture>
 
 *Shown with made-up data.*
@@ -20,9 +20,15 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 | Check | Becomes an issue when |
 |---|---|
 | Server | Jellyfin is waiting for a restart |
+| Database | Jellyfin's own check fails, or its log has database errors in the last 24 hours |
+| HTTP errors | in 24 hours, the same request failed 3 times |
 | Scheduled tasks | a task's last run failed |
 | Plugins | a plugin malfunctions or isn't supported |
 | Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts |
+
+**Playback errors** lists the conversions and repackagings that failed in the past 1, 2 or 3 days, grouped by cause, each with what to do. A cause turns red after 3 failures. It names who was watching only when one person alone played that item. It covers only what Jellyfin converted or repackaged: direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never counted.
+
+Both read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. Jellyfin deletes old logs after the number of days set in its logging settings.
 
 It can change only two things:
 
@@ -80,6 +86,8 @@ sudo rm /etc/cockpit/cockpit-jellyfin.toml
 Then delete the API key in Jellyfin.
 
 ## Status
+
+The causes of failed conversions are adapted from [Jellyfin-Transcoding-Diag](https://github.com/phillipstr/Jellyfin-Transcoding-Diag), under the MIT licence kept in `cockpit/jellyfin-logs.js`.
 
 Written with AI assistance. Tested with Jellyfin 12.4.x and Cockpit 374 on one Debian 13 system so far; reports from other systems are welcome.
 

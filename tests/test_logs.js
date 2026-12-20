@@ -1,0 +1,123 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
+const sandbox = {window: {}};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../cockpit/jellyfin-logs.js"), "utf8"), sandbox);
+const L = sandbox.window.JellyfinLogs;
+const plain = value => JSON.parse(JSON.stringify(value));
+
+// The log list: one file per FFmpeg job, the rest is the server's own log.
+const listed = L.files([
+  {Name: "FFmpeg.Remux-2026-12-19_21-29-55_3d5b00b4e428e22f74043a0c7174fa6a_c048e78c.log", Size: 62000,
+    DateCreated: "2026-12-19T20:29:55Z", DateModified: "2026-12-19T20:32:00Z"},
+  {Name: "FFmpeg.Transcode-2026-11-21_09-06-26__2f4e6aba.log", Size: 9000, DateModified: "2026-11-21T08:06:40Z"},
+  {Name: "FFmpeg.DirectStream-2026-12-01_10-00-00_ABCDEF_12345678.log", Size: 1},
+  {Name: "jellyfin20261219.log", Size: 180000, DateModified: "2026-12-19T22:58:00Z"}, {Name: "log_20261219.txt", Size: 1},
+  {Name: "../escape.log"}, {Name: "notes.md"}, null]);
+assert.deepEqual(plain(listed.ffmpeg.map(job => [job.kind, job.id, job.size])),
+  [["Repackaging", "3d5b00b4e428e22f74043a0c7174fa6a", 62000], ["Conversion", "", 9000], ["Audio conversion", "abcdef", 1]]);
+assert.equal(listed.ffmpeg[0].created, Date.parse("2026-12-19T20:29:55Z"));
+assert.equal(listed.ffmpeg[1].created, new Date(2026, 10, 21, 9, 6, 26).getTime(), "the name gives the time when the list does not");
+assert.deepEqual(plain(listed.main.map(file => file.name)), ["jellyfin20261219.log", "log_20261219.txt"]);
+assert.deepEqual(plain(L.files(null)), {ffmpeg: [], main: []});
+
+// One FFmpeg log: the media description, the command, then FFmpeg's own messages.
+const source = JSON.stringify({Id: "ABC123", Name: "Sintel", Path: "/media/films/Sintel.mkv", MediaStreams: [{Type: "Video"}, {Type: "Audio"}]});
+const job = (messages, command = "/usr/lib/jellyfin-ffmpeg/ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD128 -i file:\"/media/films/Sintel.mkv\" -codec:v:0 h264_vaapi out.m3u8") =>
+  L.ffmpeg([source, "", command, "", "ffmpeg version 7.1.2-Jellyfin", ...messages].join("\n"));
+let result = job(["Device creation failed: -22.",
+  "Failed to set value 'vaapi=va:/dev/dri/renderD128' for option 'init_hw_device': Invalid argument",
+  "Error parsing global options: Invalid argument"]);
+assert.equal(result.failed, true);
+assert.equal(result.cause.key, "hwaccel");
+assert.equal(result.hw, "vaapi");
+assert.deepEqual(plain(result.source), {id: "abc123", name: "Sintel", path: "/media/films/Sintel.mkv", video: true});
+assert.equal(result.line, "Error parsing global options: Invalid argument");
+
+result = job(["frame= 2400 fps=180 q=-1.0 size=  20480kB time=00:01:40.00 bitrate=1677.7kbits/s speed=7.5x",
+  "No such file or directory: /usr/share/fonts/extra", "[q] command received. Exiting."]);
+assert.equal(result.failed, false, "stopping is normal, and a message alone is no failure");
+assert.equal(result.cause, null);
+
+result = job(["[aac @ 0x5581c3e2] Input contains (near) NaN/+-Inf",
+  "[aost#0:1/aac @ 0x5581c3f0] Error submitting audio frame to the encoder", "frame=  10 fps=0.0 speed=1x", "Conversion failed!"]);
+assert.equal(result.failed, true);
+assert.equal(result.cause, null, "an unknown message is not guessed");
+assert.equal(result.line, "[aost#0:1/aac @ 0x5581c3f0] Error submitting audio frame to the encoder");
+
+result = job(["[Parsed_subtitles_0 @ 0x55d] Unable to open /var/cache/jellyfin/subtitles/x.ass", "Error reinitializing filters!",
+  "Conversion failed!"]);
+assert.equal(result.cause.key, "subtitles");
+result = job(["[libass] fontselect: failed to find any fallback with glyph 0x4E00 for font: (Arial, 400, 0)",
+  "[q] command received. Exiting."]);
+assert.equal(result.failed, false);
+assert.equal(result.cause.key, "fonts", "a warning, on a job that worked");
+assert.equal(L.ffmpeg("").failed, false);
+assert.equal(L.ffmpeg("{not json\nffmpeg -i x").source, null);
+
+// The server log: request and database errors, and FFmpeg's exit codes.
+const server = [
+  "[2026-12-20 08:51:00.123 +01:00] [ERR] [42] Jellyfin.Api.Middleware.ExceptionMiddleware: Error processing request. URL \"POST\" \"/Items/0123456789abcdef0123456789abcdef/PlaybackInfo\".",
+  "System.ArgumentNullException: Value cannot be null. (Parameter 'source')",
+  "   at Jellyfin.Api.Controllers.MediaInfoController.GetPostedPlaybackInfo()",
+  "[2026-12-20 08:52:00.000 +01:00] [ERR] [43] Jellyfin.Api.Middleware.ExceptionMiddleware: Error processing request. URL GET /Users/12/Views?x=1.",
+  "[2026-12-20 08:53:00.000 +01:00] [ERR] [43] Jellyfin.Api.Middleware.ExceptionMiddleware: Error processing request: The client disconnected. URL \"GET\" \"/Videos/x/stream\".",
+  "[2026-12-20 08:54:00.000 +01:00] [ERR] [44] Microsoft.EntityFrameworkCore.Database.Command: Failed executing DbCommand (5ms)",
+  "Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 5: 'database is locked'.",
+  "[2026-12-20 08:55:00.000 +01:00] [WRN] [44] Jellyfin.Database.Implementations.Locking.OptimisticLockBehavior: Operation failed retry 1",
+  "[2026-12-20 09:00:00.000 +01:00] [INF] [45] MediaBrowser.MediaEncoding.Transcoding.TranscodeManager: FFmpeg exited with code 0",
+  "[2026-12-20 09:10:00.000 +01:00] [INF] [45] MediaBrowser.MediaEncoding.Transcoding.TranscodingJob: Killing FFmpeg process for \"/cache/x.m3u8\"",
+  "[2026-12-20 09:10:01.000 +01:00] [ERR] [45] MediaBrowser.MediaEncoding.Transcoding.TranscodeManager: FFmpeg exited with code 137",
+  "[2026-12-20 09:20:00.000 +01:00] [ERR] [45] MediaBrowser.MediaEncoding.Transcoding.TranscodeManager: FFmpeg exited with code 139",
+  "[2026-12-20 09:21:00.000 +01:00] [ERR] [45] MediaBrowser.MediaEncoding.Transcoding.TranscodeManager: FFmpeg exited with code 1"].join("\n");
+const lines = L.entries(server);
+assert.equal(lines.length, 10);
+assert.equal(lines[0].stamp, Date.parse("2026-12-20T07:51:00.123Z"));
+assert.deepEqual(plain(L.httpErrors(lines).map(e => [e.method, e.path, e.reason])), [
+  ["POST", "/Items/…/PlaybackInfo", "System.ArgumentNullException: Value cannot be null. (Parameter 'source')"],
+  ["GET", "/Users/…/Views", ""]], "dropped connections are not the server's fault");
+assert.deepEqual(plain(L.databaseErrors(lines).map(e => e.reason)),
+  ["Failed executing DbCommand (5ms) Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 5: 'database is locked'."]);
+const crashes = L.crashes(lines);
+assert.deepEqual(plain(crashes.map(c => c.code)), [139], "Jellyfin's own kill, and ordinary errors, are no crash");
+
+// A crash belongs to the one job whose log ended then.
+const done = {failed: false, cause: null, line: "", hw: null, source: null};
+const jobs = [{created: 0, modified: crashes[0].stamp - 2000, result: done}, {created: 0, modified: crashes[0].stamp - 600000, result: done}];
+L.attachCrashes(jobs, crashes);
+assert.equal(jobs[0].result.cause.title, "FFmpeg stopped unexpectedly");
+assert.equal(jobs[0].result.cause.detail, "Exit code 139: it crashed.");
+assert.equal(jobs[1].result.failed, false);
+const twins = [0, 1].map(() => ({created: 0, modified: crashes[0].stamp, result: done}));
+assert.ok(L.attachCrashes(twins, crashes).every(j => !j.result.failed), "two candidates: no guess");
+
+// The card: grouped by cause, three times turns red, warnings apart.
+const now = Date.parse("2026-12-20T20:00:00Z"), hours = n => now - n * 3600000;
+const hw = job(["Device creation failed: -22.", "Error parsing global options: Invalid argument"]);
+const unknown = n => L.ffmpeg(`[aac @ 0x${n}] Error submitting audio frame to the encoder\nConversion failed!`);
+const fonts = L.ffmpeg("[libass] Glyph 0x4E00 not found, selecting one more font\n[q] command received. Exiting.");
+const all = [[hw, 1], [hw, 5], [hw, 20], [unknown("aa"), 2], [unknown("bb"), 30], [fonts, 3], [done, 4], [hw, 60]]
+  .map(([result, h], i) => ({name: String(i), created: hours(h), result}));
+let report = L.report(all, now - L.DAY);
+assert.equal(report.checked, 6);
+assert.equal(report.failed, 4);
+assert.equal(report.warnings, 1);
+assert.deepEqual(plain(report.groups.map(g => [g.level, g.title, g.items.length])), [
+  ["bad", "The graphics card could not be used", 3], ["warn", "Unrecognised error", 1],
+  ["warn", "Some subtitle characters may not show", 1]]);
+assert.match(report.groups[0].advice, /\/dev\/dri/, "advice for the acceleration in use");
+assert.deepEqual(plain(report.groups[0].items.map(j => j.name)), ["0", "1", "2"], "newest first");
+assert.equal(report.groups[1].line, "[aac @ 0xaa] Error submitting audio frame to the encoder");
+report = L.report(all, now - 3 * L.DAY);
+assert.equal(report.groups.find(g => g.title === "Unrecognised error").items.length, 2, "the same message, addresses aside");
+assert.equal(report.groups[0].items.length, 4);
+assert.deepEqual(plain(L.report([], 0)), {checked: 0, failed: 0, warnings: 0, groups: []});
+
+// Who watched: only when it can only be one person.
+const start = (UserId, ItemId, h) => ({Type: "VideoPlayback", UserId, ItemId, Date: new Date(hours(h)).toISOString()});
+const watched = {itemId: "abc", created: hours(1)};
+assert.equal(L.viewer(watched, [start("alice", "ABC", 1.5), start("alice", "abc", 1)]), "alice", "a seek starts a new job later");
+assert.equal(L.viewer(watched, [start("alice", "abc", 1.5), start("bob", "abc", 2)]), null);
+assert.equal(L.viewer(watched, [start("alice", "abc", 9), start("bob", "other", 1)]), null);
+assert.equal(L.viewer({itemId: "", created: 0}, []), null);
+console.log("Log tests passed: files, FFmpeg failures, server errors and the report.");

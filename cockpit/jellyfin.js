@@ -1,13 +1,16 @@
 "use strict";
 /* Jellyfin monitoring: GETs, plus two explicit actions: revoke a device, restart the server. */
 (function () {
-  const M = window.JellyfinModel, H = window.JellyfinHealth;
+  const M = window.JellyfinModel, H = window.JellyfinHealth, L = window.JellyfinLogs;
   const $ = id => document.getElementById(id);
   const state = {config: null, api: null, users: [], sessions: [], perUser: Object.create(null),
     added: [], addedError: "", selectedUser: "", userFailures: 0,
     serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [],
     health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
-    addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false};
+    addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
+    // listed: undefined while the first read runs, then whether the log list could be read.
+    logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, jobs: [], playback: [],
+      cache: new Map(), items: new Map()}};
   // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
   const ROWS = 5, TRACKS = 100, EPISODES = 100;
@@ -120,8 +123,10 @@
     await resolveCountries();
   }
   function review() {
-    const {info, tasks, plugins, log} = state.health;
-    return H.review({info, tasks, plugins, failures: log && H.failedSignIns(log, state.users, Date.now())},
+    const {info, tasks, plugins, log} = state.health, logs = state.logs;
+    const database = logs.listed === undefined ? undefined : {healthy: logs.healthy, errors: logs.database};
+    return H.review({info, tasks, plugins, failures: log && H.failedSignIns(log, state.users, Date.now()),
+      database, http: logs.listed === undefined ? undefined : logs.http},
       {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, place: ip => {
         const country = state.countries.get(ip);
         return country && country.name ? `${ip} (${country.name})` : ip;
@@ -226,6 +231,121 @@
     actionFeedback(restarted ? "Jellyfin restarted." :
       "Jellyfin is not back after two minutes. Check its service on the server.", !restarted);
     await refreshAll();
+  }
+  // Jellyfin's logs, through its API. A file is read once, and again only when it has changed.
+  const RANGE = 3, READ_AT_ONCE = 3;
+  async function refreshLogs() {
+    await locked("logs", async () => {
+      const logs = state.logs, now = Date.now(), since = now - RANGE * L.DAY;
+      // Jellyfin answers 503 when its database check fails.
+      const healthy = await state.api.get("/health", {}).then(answer => ({Healthy: true, Unhealthy: false})[String(answer).trim()] ?? null,
+        error => Number(error && error.status) === 503 ? false : null);
+      let list = null;
+      try { list = L.files(await getJSON("/System/Logs")); } catch (_) { /* Shown as not readable. */ }
+      logs.healthy = healthy;
+      if (!list) {
+        Object.assign(logs, {listed: false, http: null, database: null, jobs: []});
+        renderHealth(); renderErrors();
+        return;
+      }
+      const wanted = [...list.ffmpeg.filter(file => file.created >= since), ...list.main.filter(file => file.modified >= since)]
+        .filter(file => file.size <= L.MAX_BYTES);
+      const names = new Set(wanted.map(file => file.name)), jobs = new Set(list.ffmpeg);
+      for (const name of logs.cache.keys()) if (!names.has(name)) logs.cache.delete(name);
+      const changed = wanted.filter(file => {
+        const known = logs.cache.get(file.name);
+        return !known || known.size !== file.size || known.modified !== file.modified;
+      });
+      let unread = false;
+      for (let i = 0; i < changed.length; i += READ_AT_ONCE) {
+        await Promise.all(changed.slice(i, i + READ_AT_ONCE).map(async file => {
+          try {
+            const text = await state.api.get("/System/Logs/Log", {name: file.name});
+            const lines = jobs.has(file) ? null : L.entries(text);
+            logs.cache.set(file.name, {size: file.size, modified: file.modified, data: lines ?
+              {http: L.httpErrors(lines), database: L.databaseErrors(lines), crashes: L.crashes(lines)} : L.ffmpeg(text)});
+          } catch (_) { if (!jobs.has(file)) unread = true; }
+        }));
+      }
+      const main = list.main.filter(file => names.has(file.name));
+      const mainRead = !unread && main.every(file => logs.cache.has(file.name));
+      const parts = main.map(file => logs.cache.get(file.name)?.data).filter(Boolean);
+      const lastDay = items => items.filter(item => item.stamp >= now - L.DAY);
+      logs.http = mainRead ? lastDay(parts.flatMap(part => part.http)) : null;
+      logs.database = mainRead ? lastDay(parts.flatMap(part => part.database)) : null;
+      const found = list.ffmpeg.filter(file => logs.cache.has(file.name)).map(file => {
+        const result = logs.cache.get(file.name).data;
+        return {...file, result, itemId: file.id || (result.source && result.source.id) || ""};
+      });
+      L.attachCrashes(found, mainRead ? parts.flatMap(part => part.crashes) : []);
+      const shown = found.filter(job => job.result.failed || job.result.cause);
+      await describeJobs(shown, since);
+      Object.assign(logs, {listed: true, jobs: found});
+      renderHealth(); renderErrors();
+    });
+  }
+  // What was played, and by whom, for the jobs that are shown.
+  async function describeJobs(shown, since) {
+    const logs = state.logs, viewer = state.users.find(u => u.Policy && u.Policy.IsAdministrator) || state.users[0];
+    const missing = [...new Set(shown.map(job => job.itemId).filter(id => id && !logs.items.has(id)))].slice(0, 50);
+    if (missing.length && viewer) {
+      try {
+        const answer = await getJSON("/Items", {userId: viewer.Id, ids: missing.join(",")});
+        for (const item of Array.isArray(answer?.Items) ? answer.Items : []) logs.items.set(String(item.Id).toLowerCase(), item);
+        for (const id of missing) if (!logs.items.has(id)) logs.items.set(id, null);
+      } catch (_) { /* Named from the log instead. */ }
+    }
+    if (!shown.length) { logs.playback = []; return; }
+    try {
+      const log = await getJSON("/System/ActivityLog/Entries", {minDate: new Date(since - 4 * 3600000).toISOString(), hasUserId: true, limit: 1000});
+      logs.playback = (Array.isArray(log?.Items) ? log.Items : []).filter(entry => entry && /^(Video|Audio)Playback$/.test(entry.Type));
+    } catch (_) { logs.playback = []; }
+  }
+  const KIND = {Movie: "Movie", Episode: "Episode", Audio: "Song", MusicVideo: "Music video", Video: "Video", AudioBook: "Audiobook"};
+  function jobName(job) {
+    const item = state.logs.items.get(job.itemId), source = job.result.source || {};
+    if (item) return {name: item.Type === "Audio" ? [item.AlbumArtist || (item.Artists || [])[0], item.Name].filter(Boolean).join(" — ") || "Untitled" : M.title(item),
+      type: KIND[item.Type] || "Media"};
+    return {name: source.name || String(source.path || "").split(/[\\/]/).pop() || "Unknown media",
+      type: source.video === false ? "Audio" : source.video ? "Video" : "Media"};
+  }
+  function when(stamp) {
+    const date = new Date(stamp), time = clock(date);
+    const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(stamp).setHours(0, 0, 0, 0)) / L.DAY);
+    return days === 0 ? `Today ${time}` : days === 1 ? `Yesterday ${time}` : `${date.toLocaleDateString("en", {weekday: "long"})} ${time}`;
+  }
+  function renderErrors() {
+    const logs = state.logs, days = Number($("errors-range").value) || 1;
+    if (logs.listed !== true) {
+      $("errors-summary").textContent = logs.listed === false ? "Could not check" : "—";
+      clearAndAppend($("errors"), [empty(logs.listed === false ? "Jellyfin's list of logs could not be read." : "Reading Jellyfin's logs…")]);
+      return;
+    }
+    const result = L.report(logs.jobs, Date.now() - days * L.DAY), span = days === 1 ? "the past day" : `the past ${days} days`;
+    $("errors-summary").textContent = [result.failed ? `${result.failed} failed of ${result.checked}` : `${result.checked} checked`,
+      result.warnings && H.count(result.warnings, "warning")].filter(Boolean).join(" · ");
+    const name = id => { const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id)); return user ? String(user.Name || "") : ""; };
+    const rows = result.groups.map(group => {
+      const row = node("div", `issue level-${group.level}`), text = node("div", "issue-text"), title = node("strong", "", group.title);
+      if (group.items.length > 1) title.append(node("span", "tag", `${group.items.length} times`));
+      text.append(title, node("p", "", group.detail));
+      if (group.line) text.append(node("p", "ffmpeg-line", group.line));
+      text.append(node("p", "advice", `→ ${group.advice}`));
+      const list = node("div", "occurrences");
+      for (const job of group.items) {
+        const {name: item, type} = jobName(job), entry = node("div", "occurrence"), what = node("div", "occurrence-what");
+        const time = node("time", "", when(job.created));
+        time.dateTime = new Date(job.created).toISOString();
+        what.append(node("b", "", item), node("span", "", [type, job.kind, name(L.viewer(job, logs.playback))].filter(Boolean).join(" · ")));
+        entry.append(what, time);
+        list.append(entry);
+      }
+      row.append(mark(group.level), text, list);
+      return row;
+    });
+    clearAndAppend($("errors"), rows.length ? rows : [empty(!result.checked ? `Nothing was converted or repackaged in ${span}.` :
+      result.checked === 1 ? `No errors in the one conversion or repackaging of ${span}.` :
+        `No errors in the ${result.checked} conversions and repackagings of ${span}.`)]);
   }
   // Where people connect from: live sessions first, then the log of started sessions.
   async function refreshAddresses() {
@@ -528,7 +648,7 @@
   }
   async function refreshAll() {
     await refreshUsers();
-    await Promise.allSettled([refreshSessions(), refreshHealth(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
+    await Promise.allSettled([refreshSessions(), refreshHealth(), refreshLogs(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
   }
   // Starting, stopping and logs belong to Cockpit's Services page: link to it when the service is here.
   const SERVICE = "jellyfin.service";
@@ -540,7 +660,7 @@
     renderHealth();
   }
   async function initialLoad() {
-    if (!window.cockpit || !M || !H || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
+    if (!window.cockpit || !M || !H || !L || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
     void findService();
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
@@ -588,10 +708,11 @@
       if (!document.hidden) for (const task of tasks) void task();
     }, seconds * 1000));
     every(15, refreshSessions);
-    every(60, refreshUsers, refreshHealth);
+    every(60, refreshUsers, refreshHealth, refreshLogs);
     every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
   }
   $("service").addEventListener("click", () => cockpit.jump(`/system/services#/${SERVICE}`, cockpit.transport?.host));
+  $("errors-range").addEventListener("change", renderErrors);
   $("played-by").addEventListener("change", () => { state.selectedUser = $("played-by").value; renderLibrary(); });
   $("refresh").addEventListener("click", async () => {
     if (!state.api) return;

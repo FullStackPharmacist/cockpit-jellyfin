@@ -59,6 +59,10 @@ let serviceState = "loaded", down = false;
 const jumps = [];
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
+// Jellyfin's logs, as its API lists and serves them.
+let logFiles = [], logTexts = {}, healthAnswer = "Healthy";
+const playback = [{Type: "VideoPlayback", UserId: "alice", ItemId: "aaaa1111", Date: ago(62)},
+  {Type: "SessionStarted", UserId: "bob", ItemId: "aaaa1111", Date: ago(61)}];
 // The configured address has a base URL: a request without it is an error.
 const local = route => { assert.ok(route.startsWith("/media/"), route); return route.slice("/media".length); };
 const api = {
@@ -69,14 +73,21 @@ const api = {
     switch (route) {
       case "/Users": return JSON.stringify(users);
       case "/Sessions": return JSON.stringify(sessions);
-      case "/Items": return JSON.stringify({Items: params.isPlayed ? played[params.userId]?.[params.includeItemTypes] || []
+      case "/health": return healthAnswer;
+      case "/System/Logs": return JSON.stringify(logFiles);
+      case "/System/Logs/Log": return logTexts[params.name];
+      case "/Items":
+        if (params.ids) return JSON.stringify({Items: params.ids.split(",").filter(id => id === "aaaa1111")
+          .map(Id => ({Id, Type: "Episode", Name: "Fog Signal", SeriesName: "Harbour Lights", ParentIndexNumber: 2, IndexNumber: 4}))});
+        return JSON.stringify({Items: params.isPlayed ? played[params.userId]?.[params.includeItemTypes] || []
         : added[params.includeItemTypes] || []});
       case "/System/Info":
         if (infoFailures > 0) { infoFailures -= 1; throw Error("down"); }
         return JSON.stringify(info);
       case "/ScheduledTasks": return JSON.stringify([{Name: "Scan", LastExecutionResult: {Status: "Completed"}}]);
       case "/Plugins": if (!plugins) throw Error("down"); return JSON.stringify(plugins);
-      case "/System/ActivityLog/Entries": return JSON.stringify({Items: params.type === "SessionStarted" ?
+      case "/System/ActivityLog/Entries": if (params.hasUserId) return JSON.stringify({Items: playback});
+        return JSON.stringify({Items: params.type === "SessionStarted" ?
         [{Type: "SessionStarted", UserId: "bob", ShortOverview: "IP address: 8.8.8.8", Date: ago(300)}] : failures});
       case "/Items/Counts": return JSON.stringify({MovieCount: 2, SeriesCount: 0, EpisodeCount: 0, AlbumCount: 0, SongCount: 0});
       default: throw Error(`Unexpected API call: ${route}`);
@@ -119,7 +130,7 @@ const window = {
 const sandbox = {document, window, cockpit, setInterval: () => 1, clearInterval() {},
   setTimeout: action => setImmediate(action), Date, URL, console};
 const assets = path.join(__dirname, "../cockpit");
-for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin.js"])
+for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin-logs.js", "jellyfin.js"])
   vm.runInNewContext(fs.readFileSync(path.join(assets, filename), "utf8"), sandbox,
     {filename});
 
@@ -173,6 +184,53 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   buttons("users", "Disconnect")[0].click();
   await settle();
   assert.deepEqual(writes.splice(0), ["DELETE /Devices"]);
+
+  // Playback errors: nothing converted yet, then failures read from Jellyfin's logs.
+  assert.equal(text($("errors")), "Nothing was converted or repackaged in the past day.");
+  assert.equal($("errors-summary").textContent, "0 checked");
+  assert.match(text($("health-checks")), /Database\|.*Responding.*HTTP errors\|.*None in 24h/);
+  const stamp = minutes => { const d = new Date(Date.now() - minutes * 60000), two = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`; };
+  const failedJob = (minutes, id) => ({Name: `FFmpeg.Transcode-${stamp(minutes)}_${id}_${String(minutes).padStart(8, "0")}.log`,
+    Size: 900 + minutes, DateCreated: ago(minutes), DateModified: ago(minutes - 1)});
+  const jobs = [failedJob(60, "aaaa1111"), failedJob(120, "aaaa1111"), failedJob(1500, "bbbb2222"), failedJob(9000, "cccc3333")];
+  logFiles = [...jobs, {Name: "FFmpeg.Remux-2026-01-01_00-00-00_dddd_12345678.log", Size: 10, DateCreated: ago(30), DateModified: ago(28)},
+    {Name: "jellyfin.log", Size: 300, DateCreated: ago(600), DateModified: ago(1)}];
+  const vaapi = "ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD128 -i file:\"/media/x.mkv\" out\nDevice creation failed: -22.\nError parsing global options: Invalid argument";
+  for (const file of jobs) logTexts[file.Name] = vaapi;
+  logTexts[logFiles[4].Name] = "ffmpeg -i x -c copy out\n[q] command received. Exiting.";
+  const line = (minutes, message) => { const d = new Date(Date.now() - minutes * 60000), two = n => String(n).padStart(2, "0");
+    return `[${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.000] [ERR] [9] Jellyfin.Api.Middleware.ExceptionMiddleware: ${message}`; };
+  logTexts["jellyfin.log"] = [5, 4, 3].map(m => line(m, "Error processing request. URL \"GET\" \"/Users/12/Views\".")).join("\n");
+  await refresh();
+  assert.equal($("errors-summary").textContent, "2 failed of 3", "the repackaging that worked counts as checked");
+  assert.match(text($("errors")), /The graphics card could not be used2 times/);
+  assert.match(text($("errors")), /Harbour Lights · S02E04 · Fog Signal\|Episode · Conversion · Alice/, "named, with its only viewer");
+  assert.ok($("errors").children.every(row => /level-warn/.test(row.className)), "fewer than three: amber");
+  assert.match(text($("health-checks")), /HTTP errors\|.*3 in 24h/);
+  assert.match(text($("health-issues")), /3 of 3 errors in 24h were GET \/Users\/…\/Views/);
+  $("errors-range").value = "3";
+  $("errors-range").change();
+  assert.equal($("errors-summary").textContent, "3 failed of 4");
+  assert.match(text($("errors")), /Unknown media\|Media · Conversion/, "not in the library, nor named in the log");
+  $("errors-range").value = "2";
+  $("errors-range").change();
+  assert.match(text($("errors")), /3 times/);
+  assert.ok($("errors").children[0].className.includes("level-bad"), "three times: red");
+  const reads = () => requests.filter(r => r.route === "/System/Logs/Log").length;
+  const before = reads();
+  await refresh();
+  assert.equal(reads(), before, "unchanged logs are not read again");
+  logFiles[5] = {...logFiles[5], Size: 400};
+  await refresh();
+  assert.equal(reads(), before + 1, "only the log that grew");
+  healthAnswer = "Unhealthy";
+  await refresh();
+  assert.match(text($("health-checks")), /Database\|.*Not responding/);
+  healthAnswer = "Healthy";
+  logFiles = [];
+  $("errors-range").value = "1";
+  await refresh();
 
   // Health: nothing wrong, then a source that cannot be read, then real issues.
   assert.equal(buttons("health-checks", "").length, 0, "healthy checks are not buttons");
