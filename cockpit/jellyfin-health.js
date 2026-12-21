@@ -110,7 +110,7 @@
     if (errors.length) {
       const latest = errors.reduce((a, b) => b.stamp > a.stamp ? b : a);
       issues.push({check: "database", level: errors.length >= 3 ? "bad" : "warn", stamp: latest.stamp,
-        title: `${count(errors.length, "database error")} in 24h`,
+        title: count(errors.length, "database error"),
         detail: `The last one ${show.ago(latest.stamp)}${latest.reason ? `: ${latest.reason}` : "."}`,
         advice: "Often a full or slow disk, or a database locked by another program. Check free space where Jellyfin keeps its data."});
     }
@@ -123,7 +123,7 @@
       if (group.length < 3) continue;
       const latest = group.reduce((a, b) => b.stamp > a.stamp ? b : a);
       issues.push({check: "http", level: "warn", stamp: latest.stamp, title: "The same request keeps failing",
-        detail: `${group.length} of ${count(errors.length, "error")} in 24h were ${latest.method} ${latest.path}, the last one ${show.ago(latest.stamp)}${latest.reason ? `: “${latest.reason}”` : "."}`,
+        detail: `${group.length} of ${count(errors.length, "error")} were ${latest.method} ${latest.path}, the last one ${show.ago(latest.stamp)}${latest.reason ? `: “${latest.reason}”` : "."}`,
         advice: "Often a bug in an app or a plugin: see whether it began after an update, and update the app that sends it."});
     }
     return issues;
@@ -163,13 +163,13 @@
     if (data.http) issues.push(...httpIssues(data.http, show));
     add("server", "Server", data.info, bad => bad ? "Restart needed" : "Running normally");
     add("database", "Database", database, () => database.healthy === false ? "Not responding" :
-      database.errors && database.errors.length ? `${database.errors.length} errors in 24h` :
-        database.healthy ? "Responding" : "No errors in 24h");
-    add("http", "HTTP errors", data.http, () => data.http.length ? `${data.http.length} in 24h` : "None in 24h");
+      database.errors && database.errors.length ? count(database.errors.length, "error") :
+        database.healthy ? "Responding" : "No errors");
+    add("http", "HTTP errors", data.http, () => data.http.length ? String(data.http.length) : "None");
     add("tasks", "Scheduled tasks", data.tasks, bad => bad ? `${bad} failed` : "No failures");
     add("plugins", "Plugins", data.plugins, bad => bad ? `${bad} not working` :
       `${data.plugins.filter(plugin => plugin && plugin.Status === "Active").length} active`);
-    add("signins", "Sign-ins", data.failures, () => data.failures.length ? `${data.failures.length} failed in 24h` : "No failures");
+    add("signins", "Sign-ins", data.failures, () => data.failures.length ? `${data.failures.length} failed` : "No failures");
     const rank = {bad: 0, warn: 1};
     // Restart needed stays last: its button belongs at the end.
     issues.sort((a, b) => Boolean(a.restart) - Boolean(b.restart) || (rank[a.level] ?? 2) - (rank[b.level] ?? 2));

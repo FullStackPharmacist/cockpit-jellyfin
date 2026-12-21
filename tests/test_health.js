@@ -46,14 +46,14 @@ const value = (result, key) => { const check = result.checks.find(c => c.key ===
 let result = review({});
 assert.equal(result.issues.length, 0);
 assert.deepEqual(result.checks.map(c => `${c.level}: ${c.value}`),
-  ["ok: Running normally", "ok: Responding", "ok: None in 24h", "ok: No failures", "ok: 1 active", "ok: No failures"]);
+  ["ok: Running normally", "ok: Responding", "ok: None", "ok: No failures", "ok: 1 active", "ok: No failures"]);
 assert.deepEqual(result.checks.map(c => c.label), ["Server", "Database", "HTTP errors", "Scheduled tasks", "Plugins", "Sign-ins"]);
 result = review({info: null, tasks: null, plugins: null, failures: null, database: null, http: null});
 assert.deepEqual(result.checks.map(c => c.level), Array(6).fill("unknown"), "never reported as healthy");
 assert.deepEqual(result.checks.map(c => c.value), Array(6).fill("Could not check"));
 assert.deepEqual(review({database: undefined, http: undefined}).checks.slice(1, 3).map(c => c.value), ["Checking…", "Checking…"]);
 assert.equal(value(review({database: {healthy: null, errors: null}}), "database"), "unknown: Could not check");
-assert.equal(value(review({database: {healthy: null, errors: []}}), "database"), "ok: No errors in 24h", "the log alone is enough");
+assert.equal(value(review({database: {healthy: null, errors: []}}), "database"), "ok: No errors", "the log alone is enough");
 
 // Database: Jellyfin's own check, then errors in its log.
 result = review({database: {healthy: false, errors: []}});
@@ -61,23 +61,24 @@ assert.equal(value(result, "database"), "bad: Not responding");
 assert.equal(result.issues[0].title, "The database is not responding");
 const dbError = minutes => ({stamp: now - minutes * 60000, reason: "SQLite Error 5: 'database is locked'."});
 result = review({database: {healthy: true, errors: [dbError(30), dbError(10)]}});
-assert.equal(value(result, "database"), "warn: 2 errors in 24h");
-assert.equal(result.issues[0].title, "2 database errors in 24h");
+assert.equal(value(result, "database"), "warn: 2 errors");
+assert.equal(result.issues[0].title, "2 database errors");
 assert.equal(result.issues[0].detail, "The last one 10m ago: SQLite Error 5: 'database is locked'.");
-assert.equal(value(review({database: {healthy: true, errors: [dbError(3), dbError(2), dbError(1)]}}), "database"), "bad: 3 errors in 24h");
+assert.equal(value(review({database: {healthy: true, errors: [dbError(1)]}}), "database"), "warn: 1 error");
+assert.equal(value(review({database: {healthy: true, errors: [dbError(3), dbError(2), dbError(1)]}}), "database"), "bad: 3 errors");
 
 // HTTP errors: counted, but only a request failing again and again is an issue.
 const request = (path, minutes, reason = "System.ArgumentNullException: Value cannot be null.") =>
   ({stamp: now - minutes * 60000, method: "POST", path, reason});
 result = review({http: [request("/Items/…/PlaybackInfo", 50), request("/Items/…/PlaybackInfo", 20), request("/Sessions", 5)]});
-assert.equal(value(result, "http"), "ok: 3 in 24h");
+assert.equal(value(result, "http"), "ok: 3");
 assert.equal(result.issues.length, 0);
 result = review({http: [request("/Items/…/PlaybackInfo", 50), request("/Items/…/PlaybackInfo", 20),
   request("/Items/…/PlaybackInfo", 12), request("/Sessions", 5)]});
-assert.equal(value(result, "http"), "warn: 4 in 24h");
+assert.equal(value(result, "http"), "warn: 4");
 assert.equal(result.issues[0].title, "The same request keeps failing");
 assert.equal(result.issues[0].detail,
-  "3 of 4 errors in 24h were POST /Items/…/PlaybackInfo, the last one 12m ago: “System.ArgumentNullException: Value cannot be null.”");
+  "3 of 4 errors were POST /Items/…/PlaybackInfo, the last one 12m ago: “System.ArgumentNullException: Value cannot be null.”");
 // The most serious come first, and Restart needed stays last, with its button.
 result = review({info: {HasPendingRestart: true}, database: {healthy: false, errors: []},
   http: [1, 2, 3].map(n => request("/Sessions", n))});
@@ -86,12 +87,12 @@ assert.deepEqual(result.issues.map(i => i.title), ["The database is not respondi
 const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 result = signIns(times(4, i => failed("by Alice", "8.8.8.8", i + 1)));
 assert.equal(result.issues.length, 0, "a few mistakes are not an issue");
-assert.equal(value(result, "signins"), "ok: 4 failed in 24h");
+assert.equal(value(result, "signins"), "ok: 4 failed");
 result = signIns(times(5, i => failed("by Alice", "8.8.8.8", i + 18)));
 assert.equal(result.issues[0].title, "5 failed sign-ins for Alice");
 assert.equal(result.issues[0].detail, "All from 8.8.8.8 (X), the last one 18m ago.");
 assert.match(result.issues[0].advice, /change the password/);
-assert.equal(value(result, "signins"), "bad: 5 failed in 24h");
+assert.equal(value(result, "signins"), "bad: 5 failed");
 result = signIns(times(5, i => failed("by root", `8.8.8.${i}`)));
 assert.match(result.issues[0].title, /account that does not exist/);
 assert.match(result.issues[0].detail, /^From 5 addresses/);

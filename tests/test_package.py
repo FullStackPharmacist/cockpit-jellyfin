@@ -100,6 +100,9 @@ class Layout(HTMLParser):
         if tag == 'section': self.current = None
 layout = Layout(); layout.feed(html)
 assert layout.panels == ['health-title', 'playing-title', 'errors-title', 'users-title', 'library-title']
+# The period is stated once, under the title, and not repeated in the boxes.
+assert 'Database, HTTP and sign-in errors cover the past 24 hours. The other checks show the current state.' in html
+assert '24h' not in (assets / 'jellyfin-health.js').read_text()
 assert all(i in layout.members['errors-title'] for i in ('errors', 'errors-summary', 'errors-range'))
 assert all(i in layout.members['playing-title'] for i in ('playing', 'playing-count'))
 assert all(i in layout.members['library-title'] for i in ('movies', 'series', 'episodes', 'albums', 'tracks', 'played', 'added'))

@@ -188,7 +188,7 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   // Playback errors: nothing converted yet, then failures read from Jellyfin's logs.
   assert.equal(text($("errors")), "Nothing was converted or repackaged in the past day.");
   assert.equal($("errors-summary").textContent, "0 checked");
-  assert.match(text($("health-checks")), /Database\|.*Responding.*HTTP errors\|.*None in 24h/);
+  assert.match(text($("health-checks")), /Database\|.*Responding.*HTTP errors\|.*None/);
   const stamp = minutes => { const d = new Date(Date.now() - minutes * 60000), two = n => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`; };
   const failedJob = (minutes, id) => ({Name: `FFmpeg.Transcode-${stamp(minutes)}_${id}_${String(minutes).padStart(8, "0")}.log`,
@@ -207,8 +207,8 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.match(text($("errors")), /The graphics card could not be used2 times/);
   assert.match(text($("errors")), /Harbour Lights · S02E04 · Fog Signal\|Episode · Conversion · Alice/, "named, with its only viewer");
   assert.ok($("errors").children.every(row => /level-warn/.test(row.className)), "fewer than three: amber");
-  assert.match(text($("health-checks")), /HTTP errors\|.*3 in 24h/);
-  assert.match(text($("health-issues")), /3 of 3 errors in 24h were GET \/Users\/…\/Views/);
+  assert.match(text($("health-checks")), /HTTP errors\|.*3/);
+  assert.match(text($("health-issues")), /3 of 3 errors were GET \/Users\/…\/Views/);
   $("errors-range").value = "3";
   $("errors-range").change();
   assert.equal($("errors-summary").textContent, "3 failed of 4");
