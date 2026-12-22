@@ -81,6 +81,14 @@ assert.deepEqual(plain(L.databaseErrors(lines).map(e => e.reason)),
 const crashes = L.crashes(lines);
 assert.deepEqual(plain(crashes.map(c => c.code)), [139], "Jellyfin's own kill, and ordinary errors, are no crash");
 
+// The same log without threads and sources, as some logging settings write it.
+const bare = L.server(server.replace(/^(\[[^\]]*\] \[[A-Z]{3}\]) \[\d+\] [\w.]+: /gm, "$1 "));
+assert.match(server.replace(/^(\[[^\]]*\] \[[A-Z]{3}\]) \[\d+\] [\w.]+: /gm, "$1 "), /^\[2026-12-20 08:51:00\.123 \+01:00\] \[ERR\] Error processing/);
+assert.deepEqual(plain(bare), plain(L.server(server)));
+assert.equal(bare.understood, true);
+assert.equal(L.server("[2026-12-22 14:09:36.031 +01:00] [INF] Watching directory \"/media\"").understood, true);
+assert.equal(L.server("08:51:00 ERROR something else").understood, false);
+
 // A crash belongs to the one job whose log ended then.
 const done = {failed: false, cause: null, line: "", hw: null, source: null};
 const jobs = [{created: 0, modified: crashes[0].stamp - 2000, result: done}, {created: 0, modified: crashes[0].stamp - 600000, result: done}];

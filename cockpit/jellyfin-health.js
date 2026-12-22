@@ -165,6 +165,8 @@
     add("database", "Database", database, () => database.healthy === false ? "Not responding" :
       database.errors && database.errors.length ? count(database.errors.length, "error") :
         database.healthy ? "Responding" : "No errors");
+    // Jellyfin's own check alone doesn't tell whether its log has errors.
+    if (database && database.healthy && !database.errors) Object.assign(checks.at(-1), {level: "unknown", value: "Log not checked"});
     add("http", "HTTP errors", data.http, () => data.http.length ? String(data.http.length) : "None");
     add("tasks", "Scheduled tasks", data.tasks, bad => bad ? `${bad} failed` : "No failures");
     add("plugins", "Plugins", data.plugins, bad => bad ? `${bad} not working` :

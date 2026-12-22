@@ -28,7 +28,7 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 
 **Playback errors** lists the conversions and repackagings that failed in the past 1, 2 or 3 days, grouped by cause, each with what to do. A cause turns red after 3 failures. It names who was watching only when one person alone played that item. It covers only what Jellyfin converted or repackaged: direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never counted.
 
-Both read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. Jellyfin deletes old logs after the number of days set in its logging settings.
+Both read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
 
 It can change only two things:
 

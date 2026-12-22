@@ -171,17 +171,23 @@
   }
 
   // The server log: one entry per message, with the lines that follow it (an exception).
-  const HEADER = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?) ?([+-]\d\d:?\d\d|Z)?\] \[([A-Z]{3})\] \[[^\]]*\] ([^:]+?): (.*)$/;
+  // The thread and the source (a dotted name) are there or not, depending on Jellyfin's logging settings.
+  const HEADER = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?) ?([+-]\d\d:?\d\d|Z)?\] \[([A-Z]{3})\] (?:\[\d*\] )?(?:([\w`+]+(?:\.[\w`+]+)+): )?(.*)$/;
   function entries(text) {
     const out = [];
     for (const line of String(text || "").split(/\r?\n/)) {
       const header = HEADER.exec(line);
       if (header) {
         const [, day, time, zone, level, source, message] = header;
-        out.push({stamp: epoch(`${day}T${time}${zone || ""}`), level, source, message, more: []});
+        out.push({stamp: epoch(`${day}T${time}${zone || ""}`), level, source: source || "", message, more: []});
       } else if (out.length && line.trim() && out.at(-1).more.length < 5) out.at(-1).more.push(line.trim());
     }
     return out;
+  }
+  // What the page needs from a server log. understood: at least one line had a known form.
+  function server(text) {
+    const list = entries(text);
+    return {understood: list.length > 0, http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list)};
   }
   const serious = entry => entry.level === "ERR" || entry.level === "FTL";
   const unquote = value => value.replace(/^"(.*)"$/, "$1");
@@ -198,7 +204,7 @@
     }
     return out;
   }
-  const DATABASE = /SqliteException|database is locked|disk image is malformed|jellyfin\.db|DbUpdateException/i;
+  const DATABASE = /SqliteException|database is locked|disk image is malformed|jellyfin\.db|DbUpdateException|executing DbCommand|using the connection to database|results of a query for context type/i;
   function databaseErrors(list) {
     return list.filter(entry => serious(entry) && (/EntityFrameworkCore|Jellyfin\.Database|Sqlite/i.test(entry.source) ||
       DATABASE.test([entry.message, ...entry.more].join(" "))))
@@ -263,6 +269,6 @@
     return users.size === 1 ? [...users][0] : null;
   }
 
-  root.JellyfinLogs = Object.freeze({DAY, MAX_BYTES, REPEATED, files, ffmpeg, entries, httpErrors, databaseErrors,
+  root.JellyfinLogs = Object.freeze({DAY, MAX_BYTES, REPEATED, files, ffmpeg, server, entries, httpErrors, databaseErrors,
     crashes, attachCrashes, report, viewer});
 })(window);

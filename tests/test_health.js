@@ -55,6 +55,9 @@ assert.deepEqual(review({database: undefined, http: undefined}).checks.slice(1, 
 assert.equal(value(review({database: {healthy: null, errors: null}}), "database"), "unknown: Could not check");
 assert.equal(value(review({database: {healthy: null, errors: []}}), "database"), "ok: No errors", "the log alone is enough");
 
+assert.equal(value(review({database: {healthy: true, errors: null}}), "database"), "unknown: Log not checked", "never reported as healthy");
+assert.equal(value(review({database: {healthy: false, errors: null}}), "database"), "bad: Not responding");
+
 // Database: Jellyfin's own check, then errors in its log.
 result = review({database: {healthy: false, errors: []}});
 assert.equal(value(result, "database"), "bad: Not responding");

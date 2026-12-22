@@ -60,7 +60,9 @@ const jumps = [];
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
 // Jellyfin's logs, as its API lists and serves them.
-let logFiles = [], logTexts = {}, healthAnswer = "Healthy";
+const quiet = {Name: "log_quiet.log", Size: 50, DateCreated: ago(600), DateModified: ago(1)};
+let logFiles = [quiet], healthAnswer = "Healthy";
+const logTexts = {"log_quiet.log": "[2026-12-22 14:09:36.031 +01:00] [INF] Watching directory \"/media\""};
 const playback = [{Type: "VideoPlayback", UserId: "alice", ItemId: "aaaa1111", Date: ago(62)},
   {Type: "SessionStarted", UserId: "bob", ItemId: "aaaa1111", Date: ago(61)}];
 // The configured address has a base URL: a request without it is an error.
@@ -75,7 +77,7 @@ const api = {
       case "/Sessions": return JSON.stringify(sessions);
       case "/health": return healthAnswer;
       case "/System/Logs": return JSON.stringify(logFiles);
-      case "/System/Logs/Log": return logTexts[params.name];
+      case "/System/Logs/Log": if (!(params.name in logTexts)) throw Error("unreadable"); return logTexts[params.name];
       case "/Items":
         if (params.ids) return JSON.stringify({Items: params.ids.split(",").filter(id => id === "aaaa1111")
           .map(Id => ({Id, Type: "Episode", Name: "Fog Signal", SeriesName: "Harbour Lights", ParentIndexNumber: 2, IndexNumber: 4}))});
@@ -228,7 +230,24 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   await refresh();
   assert.match(text($("health-checks")), /Database\|.*Not responding/);
   healthAnswer = "Healthy";
-  logFiles = [];
+  // A log that was not really read is never reported as free of errors.
+  const http = () => text($("health-checks")).match(/HTTP errors\|(.*?)Scheduled/)[1];
+  for (const [why, file, content] of [["unknown format", {}, "08:51 something else"], ["too large", {Size: 21 * 1024 * 1024}, ""], ["unreadable", {}, null]]) {
+    const name = `log_${why}.log`;
+    if (content !== null) logTexts[name] = content;
+    logFiles = [{...quiet, Name: name, ...file}];
+    await refresh();
+    assert.match(http(), /Could not check/, why);
+    assert.match(text($("health-checks")), /Log not checked/, why);
+  }
+  logFiles = [quiet, {...jobs[0], Name: jobs[0].Name.replace("aaaa1111", "eeee5555")}];
+  await refresh();
+  assert.match(http(), /None/);
+  $("errors-range").value = "1";
+  $("errors-range").change();
+  assert.equal($("errors-summary").textContent, "0 checked · 1 not read");
+  assert.equal(text($("errors")), "The logs of the past day could not be read.");
+  logFiles = [quiet];
   $("errors-range").value = "1";
   await refresh();
 

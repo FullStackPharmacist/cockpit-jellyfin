@@ -9,7 +9,7 @@
     health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
     addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
     // listed: undefined while the first read runs, then whether the log list could be read.
-    logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, jobs: [], playback: [],
+    logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, jobs: [], unread: [], playback: [],
       cache: new Map(), items: new Map()}};
   // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
@@ -244,7 +244,7 @@
       try { list = L.files(await getJSON("/System/Logs")); } catch (_) { /* Shown as not readable. */ }
       logs.healthy = healthy;
       if (!list) {
-        Object.assign(logs, {listed: false, http: null, database: null, jobs: []});
+        Object.assign(logs, {listed: false, http: null, database: null, jobs: [], unread: []});
         renderHealth(); renderErrors();
         return;
       }
@@ -256,20 +256,18 @@
         const known = logs.cache.get(file.name);
         return !known || known.size !== file.size || known.modified !== file.modified;
       });
-      let unread = false;
       for (let i = 0; i < changed.length; i += READ_AT_ONCE) {
         await Promise.all(changed.slice(i, i + READ_AT_ONCE).map(async file => {
           try {
             const text = await state.api.get("/System/Logs/Log", {name: file.name});
-            const lines = jobs.has(file) ? null : L.entries(text);
-            logs.cache.set(file.name, {size: file.size, modified: file.modified, data: lines ?
-              {http: L.httpErrors(lines), database: L.databaseErrors(lines), crashes: L.crashes(lines)} : L.ffmpeg(text)});
-          } catch (_) { if (!jobs.has(file)) unread = true; }
+            logs.cache.set(file.name, {size: file.size, modified: file.modified, data: jobs.has(file) ? L.ffmpeg(text) : L.server(text)});
+          } catch (_) { logs.cache.delete(file.name); /* Tried again next time. */ }
         }));
       }
-      const main = list.main.filter(file => names.has(file.name));
-      const mainRead = !unread && main.every(file => logs.cache.has(file.name));
-      const parts = main.map(file => logs.cache.get(file.name)?.data).filter(Boolean);
+      // "No errors" needs proof: every log of the last day was read, and the page knows their format.
+      const parts = list.main.map(file => logs.cache.get(file.name)?.data).filter(Boolean);
+      const mainRead = parts.some(part => part.understood) &&
+        list.main.every(file => file.modified < now - L.DAY || logs.cache.has(file.name));
       const lastDay = items => items.filter(item => item.stamp >= now - L.DAY);
       logs.http = mainRead ? lastDay(parts.flatMap(part => part.http)) : null;
       logs.database = mainRead ? lastDay(parts.flatMap(part => part.database)) : null;
@@ -277,10 +275,11 @@
         const result = logs.cache.get(file.name).data;
         return {...file, result, itemId: file.id || (result.source && result.source.id) || ""};
       });
-      L.attachCrashes(found, mainRead ? parts.flatMap(part => part.crashes) : []);
+      L.attachCrashes(found, parts.flatMap(part => part.crashes));
       const shown = found.filter(job => job.result.failed || job.result.cause);
       await describeJobs(shown, since);
-      Object.assign(logs, {listed: true, jobs: found});
+      Object.assign(logs, {listed: true, jobs: found,
+        unread: list.ffmpeg.filter(file => file.created >= since && !logs.cache.has(file.name))});
       renderHealth(); renderErrors();
     });
   }
@@ -322,8 +321,9 @@
       return;
     }
     const result = L.report(logs.jobs, Date.now() - days * L.DAY), span = days === 1 ? "the past day" : `the past ${days} days`;
+    const unread = logs.unread.filter(file => file.created >= Date.now() - days * L.DAY).length;
     $("errors-summary").textContent = [result.failed ? `${result.failed} failed of ${result.checked}` : `${result.checked} checked`,
-      result.warnings && H.count(result.warnings, "warning")].filter(Boolean).join(" · ");
+      result.warnings && H.count(result.warnings, "warning"), unread && `${unread} not read`].filter(Boolean).join(" · ");
     const name = id => { const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id)); return user ? String(user.Name || "") : ""; };
     const rows = result.groups.map(group => {
       const row = node("div", `issue level-${group.level}`), text = node("div", "issue-text"), title = node("strong", "", group.title);
@@ -343,7 +343,8 @@
       row.append(mark(group.level), text, list);
       return row;
     });
-    clearAndAppend($("errors"), rows.length ? rows : [empty(!result.checked ? `Nothing was converted or repackaged in ${span}.` :
+    clearAndAppend($("errors"), rows.length ? rows : [empty(!result.checked && unread ? `The logs of ${span} could not be read.` :
+      !result.checked ? `Nothing was converted or repackaged in ${span}.` :
       result.checked === 1 ? `No errors in the one conversion or repackaging of ${span}.` :
         `No errors in the ${result.checked} conversions and repackagings of ${span}.`)]);
   }
