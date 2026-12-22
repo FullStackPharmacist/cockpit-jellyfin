@@ -74,7 +74,7 @@ sudo apt install geoip-bin geoip-database   # old GeoIP database, shows the coun
 ./deploy test                               # runs the tests, needs Node.js and Python 3
 ```
 
-To update, run `git pull`, then `./deploy install`. Your configuration is kept.
+To update, run `git pull`, then `./deploy install`. Your configuration is kept. The [changelog](CHANGELOG.md) lists what changed in each release.
 
 ## Uninstall
 
