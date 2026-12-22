@@ -21,7 +21,7 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 |---|---|
 | Server | Jellyfin is waiting for a restart |
 | Database | Jellyfin's own check fails, or its log has database errors in the last 24 hours |
-| HTTP errors | in 24 hours, the same request failed 3 times |
+| HTTP errors | in 24 hours, the same request failed 3 times, or the same error came back 3 times |
 | Scheduled tasks | a task's last run failed |
 | Plugins | a plugin malfunctions or isn't supported |
 | Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts |

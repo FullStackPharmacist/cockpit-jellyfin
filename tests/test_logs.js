@@ -76,6 +76,9 @@ assert.equal(lines[0].stamp, Date.parse("2026-12-20T07:51:00.123Z"));
 assert.deepEqual(plain(L.httpErrors(lines).map(e => [e.method, e.path, e.reason])), [
   ["POST", "/Items/…/PlaybackInfo", "System.ArgumentNullException: Value cannot be null. (Parameter 'source')"],
   ["GET", "/Users/…/Views", ""]], "dropped connections are not the server's fault");
+assert.equal(L.httpErrors(L.entries('[2026-12-21 11:24:21.819 +01:00] [ERR] Error processing request. URL "GET" "/Users/0123456789abcdef0123456789abcdef/Items".'))[0].user,
+  "0123456789abcdef0123456789abcdef", "the address says who");
+assert.equal(L.httpErrors(lines)[0].user, "");
 assert.deepEqual(plain(L.databaseErrors(lines).map(e => e.reason)),
   ["Failed executing DbCommand (5ms) Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 5: 'database is locked'."]);
 const crashes = L.crashes(lines);

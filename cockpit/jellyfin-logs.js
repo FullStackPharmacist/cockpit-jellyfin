@@ -198,9 +198,11 @@
     for (const entry of list) {
       const request = serious(entry) && /^Error processing request\. URL ("?\w+"?) ("?[^\s"]+"?)\.?$/.exec(entry.message);
       if (!request) continue;
-      const path = unquote(request[2]).split("?")[0].split("/")
+      const address = unquote(request[2]).split("?")[0];
+      const user = /\/Users\/([0-9a-f]{32}|[0-9a-f-]{36})(?:\/|$)/i.exec(address);
+      const path = address.split("/")
         .map(part => /^([0-9a-f]{32}|[0-9a-f-]{36}|\d+)$/i.test(part) ? "…" : part).join("/");
-      out.push({stamp: entry.stamp, method: unquote(request[1]).toUpperCase(), path, reason: brief(entry.more[0] || "", 160)});
+      out.push({stamp: entry.stamp, method: unquote(request[1]).toUpperCase(), path, user: user ? user[1] : "", reason: brief(entry.more[0] || "", 160)});
     }
     return out;
   }

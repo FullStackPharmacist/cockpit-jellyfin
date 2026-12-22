@@ -122,12 +122,16 @@
     });
     await resolveCountries();
   }
+  function userName(id) {
+    const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id));
+    return user ? String(user.Name || "") : "";
+  }
   function review() {
     const {info, tasks, plugins, log} = state.health, logs = state.logs;
     const database = logs.listed === undefined ? undefined : {healthy: logs.healthy, errors: logs.database};
     return H.review({info, tasks, plugins, failures: log && H.failedSignIns(log, state.users, Date.now()),
       database, http: logs.listed === undefined ? undefined : logs.http},
-      {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, place: ip => {
+      {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, user: userName, place: ip => {
         const country = state.countries.get(ip);
         return country && country.name ? `${ip} (${country.name})` : ip;
       }});
@@ -324,7 +328,6 @@
     const unread = logs.unread.filter(file => file.created >= Date.now() - days * L.DAY).length;
     $("errors-summary").textContent = [result.failed ? `${result.failed} failed of ${result.checked}` : `${result.checked} checked`,
       result.warnings && H.count(result.warnings, "warning"), unread && `${unread} not read`].filter(Boolean).join(" · ");
-    const name = id => { const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id)); return user ? String(user.Name || "") : ""; };
     const rows = result.groups.map(group => {
       const row = node("div", `issue level-${group.level}`), text = node("div", "issue-text"), title = node("strong", "", group.title);
       if (group.items.length > 1) title.append(node("span", "tag", `${group.items.length} times`));
@@ -336,7 +339,7 @@
         const {name: item, type} = jobName(job), entry = node("div", "occurrence"), what = node("div", "occurrence-what");
         const time = node("time", "", when(job.created));
         time.dateTime = new Date(job.created).toISOString();
-        what.append(node("b", "", item), node("span", "", [type, job.kind, name(L.viewer(job, logs.playback))].filter(Boolean).join(" · ")));
+        what.append(node("b", "", item), node("span", "", [type, job.kind, userName(L.viewer(job, logs.playback))].filter(Boolean).join(" · ")));
         entry.append(what, time);
         list.append(entry);
       }

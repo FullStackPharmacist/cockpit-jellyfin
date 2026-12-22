@@ -36,6 +36,7 @@ assert.deepEqual(names([failed("Failed login try from Alice", "8.8.8.8"), failed
   failed("Failed login try from aXb", "8.8.8.8"), failed("Failed login try from Alicia", "8.8.8.8")]), ["Alice", "Al", null, null]);
 assert.equal(names([failed("Alice", "8.8.8.8", 1441), {...failed("Alice", "8.8.8.8"), Type: "Other"}]).length, 0);
 
+const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 const show = {ago: stamp => `${Math.round((now - stamp) / 60000)}m ago`, place: ip => `${ip} (X)`, streams: 2};
 const well = {info: {HasPendingRestart: false}, tasks: [{Name: "New"}, {LastExecutionResult: {Status: "Completed"}}],
   plugins: [{Status: "Active"}, {Status: "Disabled"}], failures: [], database: {healthy: true, errors: []}, http: []};
@@ -82,12 +83,25 @@ assert.equal(value(result, "http"), "warn: 4");
 assert.equal(result.issues[0].title, "The same request keeps failing");
 assert.equal(result.issues[0].detail,
   "3 of 4 errors were POST /Items/…/PlaybackInfo, the last one 12m ago: “System.ArgumentNullException: Value cannot be null.”");
+// One missing library asked for in two ways, as seen on a real server: one issue, naming who when the address says.
+const gone = (method, path, n, user = "", id = "5e1aff96-135d-5e13-105f-021e6bea2793") => times(n, i =>
+  ({stamp: now - (i + 5) * 60000, method, path, user, reason: `System.ArgumentException: Invalid parent id: ${id}`}));
+const known = {user: id => ({u1: "Alice", u2: "Bob"})[id] || ""};
+result = review({http: [...gone("GET", "/Artists", 3), ...gone("GET", "/Users/…/Items", 10, "u1")]}, known);
+assert.deepEqual(result.issues.map(i => i.title), ["The same error keeps coming back"]);
+assert.equal(result.issues[0].detail, "All 13 errors were GET /Users/…/Items (10, for Alice) · GET /Artists (3), the last one 5m ago: “System.ArgumentException: Invalid parent id: 5e1aff96-135d-5e13-105f-021e6bea2793”");
+assert.match(result.issues[0].advice, /library or folder that Jellyfin no longer has/);
+result = review({http: [...gone("GET", "/Users/…/Items", 2, "u1"), ...gone("GET", "/Users/…/Items", 1, "gone")]}, known);
+assert.doesNotMatch(result.issues[0].detail, /for /, "one unknown user: nobody is named");
+result = review({http: [0, 1, 2].flatMap(n => gone("GET", "/Artists", 1, "", `5e1aff96-135d-5e13-105f-02000000000${n}`))});
+assert.deepEqual(result.issues.map(i => i.title), ["The same request keeps failing"], "different IDs are still the same request");
+result = review({http: [request("/A", 1), request("/A", 2), request("/B", 3), request("/B", 4)]});
+assert.equal(result.issues.length, 0, "a general message does not make two requests one cause");
 // The most serious come first, and Restart needed stays last, with its button.
 result = review({info: {HasPendingRestart: true}, database: {healthy: false, errors: []},
   http: [1, 2, 3].map(n => request("/Sessions", n))});
 assert.deepEqual(result.issues.map(i => i.title), ["The database is not responding", "The same request keeps failing", "Restart needed"]);
 
-const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 result = signIns(times(4, i => failed("by Alice", "8.8.8.8", i + 1)));
 assert.equal(result.issues.length, 0, "a few mistakes are not an issue");
 assert.equal(value(result, "signins"), "ok: 4 failed");

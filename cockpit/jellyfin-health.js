@@ -116,21 +116,39 @@
     }
     return issues;
   }
-  // One request failing again and again is worth a look; an odd error now and then is not.
+  // A request or a cause coming back again and again is worth a look; an odd error now and then is not.
   function httpIssues(errors, show) {
-    const issues = [];
-    for (const group of groupBy(errors, error => `${error.method} ${error.path}`)) {
-      if (group.length < 3) continue;
+    const often = groups => groups.filter(group => group.length >= 3);
+    const request = error => `${error.method} ${error.path}`;
+    // The same message about the same ID is one cause, whatever was requested. Other messages
+    // are too general to say so ("Value cannot be null"): those are grouped by request.
+    const sameCause = often(groupBy(errors, error =>
+      /[0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(error.reason) && error.reason));
+    const explained = new Set(sameCause.flat());
+    const groups = [...sameCause, ...often(groupBy(errors.filter(error => !explained.has(error)), request))];
+    const all = count(errors.length, "error");
+    return groups.map(group => {
       const latest = group.reduce((a, b) => b.stamp > a.stamp ? b : a);
-      issues.push({check: "http", level: "warn", stamp: latest.stamp, title: "The same request keeps failing",
-        detail: `${group.length} of ${count(errors.length, "error")} were ${latest.method} ${latest.path}, the last one ${show.ago(latest.stamp)}${latest.reason ? `: “${latest.reason}”` : "."}`,
-        advice: "Often a bug in an app or a plugin: see whether it began after an update, and update the app that sends it."});
-    }
-    return issues;
+      const requests = groupBy(group, request).sort((a, b) => b.length - a.length);
+      const described = requests.slice(0, 3).map(list => {
+        // Named only when the address of every one of these requests says who.
+        const names = [...new Set(list.map(error => error.user && show.user ? show.user(error.user) : ""))];
+        const who = names.every(Boolean) ? `for ${names.join(", ")}` : "";
+        const notes = [requests.length > 1 && String(list.length), who].filter(Boolean).join(", ");
+        return `${request(list[0])}${notes ? ` (${notes})` : ""}`;
+      });
+      if (requests.length > 3) described.push(count(requests.length - 3, "other request"));
+      return {check: "http", level: "warn", stamp: latest.stamp,
+        title: requests.length > 1 ? "The same error keeps coming back" : "The same request keeps failing",
+        detail: `${group.length === errors.length ? `All ${all}` : `${group.length} of ${all}`} were ${described.join(" · ")}, the last one ${show.ago(latest.stamp)}${latest.reason ? `: “${latest.reason}”` : "."}`,
+        advice: /Invalid parent id/i.test(latest.reason) ?
+          "An app is asking for a library or folder that Jellyfin no longer has. Refresh the libraries in that app, or sign in again." :
+          "Often a bug in an app or a plugin: see whether it began after an update, and update the app that sends it."};
+    });
   }
   /* data: {info, tasks, plugins, failures, database: {healthy, errors}, http}, each null when it could not
    * be read, and database and http undefined while they are still being read.
-   * show: {ago(stamp), place(ip), streams}. Issues come most serious first. */
+   * show: {ago(stamp), place(ip), user(id), streams}. Issues come most serious first. */
   function review(data, show) {
     const issues = [], checks = [];
     const add = (key, label, source, value) => {

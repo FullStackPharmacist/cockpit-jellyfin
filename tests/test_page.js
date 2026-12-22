@@ -210,7 +210,15 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.match(text($("errors")), /Harbour Lights · S02E04 · Fog Signal\|Episode · Conversion · Alice/, "named, with its only viewer");
   assert.ok($("errors").children.every(row => /level-warn/.test(row.className)), "fewer than three: amber");
   assert.match(text($("health-checks")), /HTTP errors\|.*3/);
-  assert.match(text($("health-issues")), /3 of 3 errors were GET \/Users\/…\/Views/);
+  assert.match(text($("health-issues")), /All 3 errors were GET \/Users\/…\/Views/);
+  // The address holds a user's ID: the issue names that user.
+  const dana = "0123456789abcdef0123456789abcdef", everyone = users;
+  users = [...users, {Id: dana, Name: "Dana"}];
+  logTexts["jellyfin.log"] = [5, 4, 3].map(m => line(m, `Error processing request. URL "GET" "/Users/${dana}/Items".`)).join("\n");
+  logFiles[5] = {...logFiles[5], Size: 301};
+  await refresh();
+  assert.match(text($("health-issues")), /All 3 errors were GET \/Users\/…\/Items \(for Dana\)/);
+  users = everyone;
   $("errors-range").value = "3";
   $("errors-range").change();
   assert.equal($("errors-summary").textContent, "3 failed of 4");
