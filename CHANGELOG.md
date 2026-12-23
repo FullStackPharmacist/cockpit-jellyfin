@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.0 (2026-12-23)
+
+- **Failed sign-ins:** a new table with the addresses that failed to sign in during the past 24 hours and the accounts tried. It appears only when there are some.
+- **Bans:** the table also shows the bans of the fail2ban jail named in the configuration, and when they end. Without this setting, the page never calls fail2ban. It needs fail2ban on the same machine:
+
+  ```toml
+  [fail2ban]
+  jail = "jellyfin"
+  ```
+
+- **Sign-in issues** say when the address is banned or the account disabled, and turn from red to amber.
+- **Fixed:** failed sign-ins for accounts that don't exist or are disabled were not counted. Jellyfin records them only in its server log, which is now read too.
+
 ## 1.0.0 (2026-12-22)
 
 First release.

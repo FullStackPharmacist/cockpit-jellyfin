@@ -13,7 +13,7 @@ html = (assets / 'index.html').read_text()
 app = (assets / 'jellyfin.js').read_text()
 model = (assets / 'jellyfin-model.js').read_text()
 css = (assets / 'jellyfin.css').read_text()
-for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-logs.js', 'jellyfin-config.js'):
+for filename in ('jellyfin.css', 'jellyfin.js', 'jellyfin-model.js', 'jellyfin-health.js', 'jellyfin-logs.js', 'jellyfin-bans.js', 'jellyfin-config.js'):
     assert filename in html
 for view in ('service', 'source', 'health-summary', 'health-checks', 'health-issues', 'playing', 'users', 'geoip-note',
              'played', 'played-by', 'added',
@@ -25,7 +25,7 @@ for forbidden in ('fetch(', 'XMLHttpRequest', '.post(', '.put(',
                   'state.api.delete(', 'localStorage', 'sessionStorage', 'eval(', 'innerHTML',
                   'api_key=', 'api_key: "'):
     assert forbidden not in runtime_app, forbidden
-assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 3
+assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 5
 assert '["/usr/bin/stat", "-c", "%u:%g %a"' in app
 # The service is only looked up; Cockpit's own page manages it.
 assert '["/usr/bin/systemctl", "show", SERVICE,' in app and app.count('systemctl') == 1
@@ -36,7 +36,7 @@ assert json.loads((base / 'cockpit/manifest.json').read_text())['requires'] == {
 assert not re.search(r'\.title = |\btitle=', app + (base / 'cockpit/index.html').read_text())
 assert 'ellipsis' not in ''.join(path.read_text() for path in (base / 'cockpit').glob('*.css'))
 # Country lookups stay on this server and need no privilege.
-assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 2
+assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 3
 assert 'cockpit.http(' in app and 'cockpit.file(' in app
 assert '/etc/cockpit/cockpit-jellyfin.toml' in app
 assert 'superuser: "require"' in app and '...state.config.connection' in app
@@ -70,6 +70,11 @@ assert '.sticky-page-head{position:sticky;top:0;' in (assets / 'base.css').read_
 assert ':root.pf-theme-dark' in (assets / 'base.css').read_text() and "style-src 'self'" in html
 assert "script-src 'self'" in html
 assert html.index('jellyfin-model.js') < html.index('jellyfin-health.js') < html.index('jellyfin-logs.js') < html.index('src="jellyfin.js"')
+# fail2ban is only read: these are the two commands, and nothing bans or unbans.
+assert re.findall(r'\["/usr/bin/fail2ban-client"[^\]]*\]', app) == [
+    '["/usr/bin/fail2ban-client", "get", jail, "banip", "--with-time"]', '["/usr/bin/fail2ban-client", "banned"]']
+assert app.count('fail2ban-client') == 2
+assert '<section class="panel" id="signins-panel" aria-labelledby="signins-title" hidden>' in html
 # Logs come only through Jellyfin's API: no file on this machine is read for them.
 logs = (assets / 'jellyfin-logs.js').read_text()
 assert 'cockpit.' not in logs and 'fetch(' not in logs
@@ -99,7 +104,7 @@ class Layout(HTMLParser):
     def handle_endtag(self, tag):
         if tag == 'section': self.current = None
 layout = Layout(); layout.feed(html)
-assert layout.panels == ['health-title', 'playing-title', 'errors-title', 'users-title', 'library-title']
+assert layout.panels == ['health-title', 'playing-title', 'errors-title', 'users-title', 'signins-title', 'library-title']
 # The period is stated once, under the title, and not repeated in the boxes.
 assert 'Database, HTTP and sign-in errors cover the past 24 hours. The other checks show the current state.' in html
 assert '24h' not in (assets / 'jellyfin-health.js').read_text()

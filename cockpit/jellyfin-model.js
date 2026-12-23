@@ -181,7 +181,7 @@
     if (!Number.isInteger(active) || active < 60 || active > 3600) throw Error("active_within_seconds must be 60–3600.");
     if (!Number.isInteger(limit) || limit < 3 || limit > 30) throw Error("recent_limit must be 3–30.");
     return {url: data.url, connection, base, allow_insecure_connections, allow_untrusted_certificates,
-      api_key: data.api_key, active_within_seconds: active, recent_limit: limit};
+      api_key: data.api_key, active_within_seconds: active, recent_limit: limit, jail: data.jail || ""};
   }
   root.JellyfinModel = Object.freeze({epoch, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});
 })(window);

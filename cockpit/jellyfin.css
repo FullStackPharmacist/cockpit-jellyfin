@@ -63,6 +63,6 @@ select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .playing-title-row{flex-wrap:wrap;gap:2px}.playing-item-title,.playing-audience{flex:1 1 100%;text-align:left}
   .activity-row{gap:8px}
   /* The device and its address move under the user's name. */
-  .users-table .wide-only{display:none}.narrow-only{display:block;font-size:12px;font-weight:400;color:var(--muted)}
-  .users-table :is(th,td){padding-inline:6px}
+  :is(.users-table,.signins-table) .wide-only{display:none}.narrow-only{display:block;font-size:12px;font-weight:400;color:var(--muted)}
+  :is(.users-table,.signins-table) :is(th,td){padding-inline:6px}
 }

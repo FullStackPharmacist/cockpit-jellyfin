@@ -1,15 +1,17 @@
 "use strict";
 /* Jellyfin monitoring: GETs, plus two explicit actions: revoke a device, restart the server. */
 (function () {
-  const M = window.JellyfinModel, H = window.JellyfinHealth, L = window.JellyfinLogs;
+  const M = window.JellyfinModel, H = window.JellyfinHealth, L = window.JellyfinLogs, B = window.JellyfinBans;
   const $ = id => document.getElementById(id);
   const state = {config: null, api: null, users: [], sessions: [], perUser: Object.create(null),
     added: [], addedError: "", selectedUser: "", userFailures: 0,
     serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [],
     health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
     addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
+    // null without a jail, or before the first read; then {failed} or {list, others, log}.
+    bans: null,
     // listed: undefined while the first read runs, then whether the log list could be read.
-    logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, jobs: [], unread: [], playback: [],
+    logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, denied: [], jobs: [], unread: [], playback: [],
       cache: new Map(), items: new Map()}};
   // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
@@ -118,7 +120,7 @@
       state.checkedAt = new Date();
       if (!(info && info.HasPendingRestart)) state.restart = "idle";
       renderServerMeta($("connection").classList.contains("online"));
-      renderHealth();
+      renderHealth(); renderSignIns();
     });
     await resolveCountries();
   }
@@ -126,12 +128,100 @@
     const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id));
     return user ? String(user.Name || "") : "";
   }
+  // The addresses that fail2ban bans, when the configuration names its jail for Jellyfin. These commands
+  // only read. Jellyfin's own logs tell the accounts, as far back as they go, up to 30 days.
+  const FAILURES = 1000;
+  async function refreshBans() {
+    const jail = state.config.jail;
+    if (!jail) return;
+    await locked("bans", async () => {
+      const run = command => cockpit.spawn(command, {superuser: "require", err: "message"});
+      try {
+        const [zone, output] = await Promise.all([cockpit.spawn(["/usr/bin/date", "+%z"], {err: "message"}),
+          run(["/usr/bin/fail2ban-client", "get", jail, "banip", "--with-time"])]);
+        const list = B.jail(output, zone);
+        if (!list) throw Error("Unknown fail2ban output");
+        let others = null, log = null;
+        try { others = B.otherJails(await run(["/usr/bin/fail2ban-client", "banned"]), jail); } catch (_) { /* Said under the table. */ }
+        if (list.length || others?.size) {
+          try {
+            const answer = await getJSON("/System/ActivityLog/Entries", {type: "AuthenticationFailed",
+              minDate: new Date(Date.now() - 30 * L.DAY).toISOString(), limit: FAILURES});
+            if (Array.isArray(answer?.Items)) log = answer.Items;
+          } catch (_) { /* Shown as not checked. */ }
+        }
+        state.bans = {list, others, log};
+      } catch (_) { state.bans = {failed: true}; }
+      renderSignIns(); renderHealth();
+    });
+    await resolveCountries();
+  }
+  // Failed sign-ins of the last day, or everything Jellyfin still records: undefined while its logs are being read.
+  const logsRead = () => state.logs.listed === true && state.logs.http !== null;
+  function failures(entries, period) {
+    return state.logs.listed === undefined ? undefined : H.failedSignIns(entries, logsRead() ? state.logs.denied : null, state.users, Date.now(), period);
+  }
+  const recentFailures = () => state.health ? failures(state.health.log, L.DAY) : undefined;
+  function signInRows() {
+    const bans = state.bans && !state.bans.failed ? state.bans : null;
+    return B.rows(recentFailures() || [], bans && {list: bans.list, others: bans.others,
+      failures: failures(bans.log, 30 * L.DAY) || null, complete: Boolean(bans.log) && logsRead()});
+  }
+  const SIGN_INS = 5;
+  function renderSignIns() {
+    const {jail} = state.config, bans = state.bans, failed = Boolean(bans?.failed), checked = Boolean(bans) && !failed;
+    const rows = signInRows(), recent = recentFailures(), own = rows.filter(row => row.ban && !row.ban.jails).length;
+    const elsewhere = rows.filter(row => row.ban?.jails).length;
+    $("signins-panel").hidden = !(rows.length || failed);
+    $("signins-table").hidden = !rows.length;
+    $("signins-ban").hidden = !checked;
+    $("signins-count").textContent = [recent ? `${number(recent.length)} in 24 hours` : "Sign-ins not checked", checked && `${number(own)} banned by ${jail}`,
+      elsewhere && `${number(elsewhere)} by ${elsewhere === 1 ? "another jail" : "other jails"}`, failed && "bans not checked"].filter(Boolean).join(" · ");
+    const shown = rows.slice(0, SIGN_INS);
+    $("signins-note").textContent = [
+      failed && `The fail2ban jail “${jail}” could not be read. Check that fail2ban is running, and the jail's name in the configuration.`,
+      rows.length && (checked ? "Covers the past 24 hours, and all that Jellyfin still records for banned addresses." : "Covers the past 24 hours."),
+      checked && !bans.others && "fail2ban's other jails could not be read."].filter(Boolean).join(" ");
+    const lines = shown.map(({ip, text, ban, tried}) => {
+      const line = node("tr"), address = node("td"), known = Boolean(tried && tried.count);
+      address.append(ip ? origin(ip) : node("span", "", text));
+      const accounts = known ? tried.accounts : text.includes("/") ? "Address range" : tried ? "No record in Jellyfin" : "Could not check";
+      const last = known ? relativeTime(new Date(tried.last).toISOString()) : "";
+      // On a narrow screen this line replaces the next three columns.
+      address.append(node("div", "narrow-only", known ? `${accounts} · ${tried.count} failed, last ${last}` : accounts));
+      line.append(address, node("td", `wide-only${known ? "" : " muted"}`, accounts), node("td", "wide-only", known ? number(tried.count) : ""),
+        node("td", "wide-only last-seen", last));
+      if (checked) line.append(node("td", ban ? "" : "muted", !ban ? ip ? "Not banned" : "" : ban.jails ? `By another jail (${ban.jails.join(", ")})` : until(ban.until)));
+      return line;
+    });
+    if (rows.length > SIGN_INS) {
+      const more = node("td", "muted", `and ${number(rows.length - SIGN_INS)} more`), line = node("tr");
+      more.colSpan = 5;
+      line.append(more);
+      lines.push(line);
+    }
+    clearAndAppend($("signins"), lines);
+  }
+  function until(stamp) {
+    if (stamp === Infinity) return "Permanent";
+    const days = Math.round((new Date(stamp).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / L.DAY), date = new Date(stamp);
+    const day = days === 0 ? "today" : days === 1 ? "tomorrow" : date.toLocaleDateString("en", {day: "numeric", month: "short",
+      ...(date.getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"})});
+    return `Until ${day} ${clock(date)}`;
+  }
+  // For the sign-in issues: {own: true}, {jails: […]} for other jails only, or null.
+  function banOf(ip) {
+    const bans = state.bans;
+    if (!bans || bans.failed) return null;
+    return bans.list.some(ban => ban.ip === ip) ? {own: true} : bans.others?.has(ip) ? {jails: bans.others.get(ip)} : null;
+  }
   function review() {
     const {info, tasks, plugins, log} = state.health, logs = state.logs;
     const database = logs.listed === undefined ? undefined : {healthy: logs.healthy, errors: logs.database};
-    return H.review({info, tasks, plugins, failures: log && H.failedSignIns(log, state.users, Date.now()),
+    return H.review({info, tasks, plugins, failures: failures(log, L.DAY), signInLog: logsRead(),
       database, http: logs.listed === undefined ? undefined : logs.http},
-      {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, user: userName, place: ip => {
+      {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, user: userName, banned: banOf,
+        disabled: name => state.users.some(user => user.Name === name && user.Policy?.IsDisabled === true), place: ip => {
         const country = state.countries.get(ip);
         return country && country.name ? `${ip} (${country.name})` : ip;
       }});
@@ -248,11 +338,13 @@
       try { list = L.files(await getJSON("/System/Logs")); } catch (_) { /* Shown as not readable. */ }
       logs.healthy = healthy;
       if (!list) {
-        Object.assign(logs, {listed: false, http: null, database: null, jobs: [], unread: []});
-        renderHealth(); renderErrors();
+        Object.assign(logs, {listed: false, http: null, database: null, denied: [], jobs: [], unread: []});
+        renderHealth(); renderErrors(); renderSignIns();
         return;
       }
-      const wanted = [...list.ffmpeg.filter(file => file.created >= since), ...list.main.filter(file => file.modified >= since)]
+      // Bans can last longer than the days shown: with a jail, read every server log kept, up to 30 days.
+      const serverSince = state.config.jail ? now - 30 * L.DAY : since;
+      const wanted = [...list.ffmpeg.filter(file => file.created >= since), ...list.main.filter(file => file.modified >= serverSince)]
         .filter(file => file.size <= L.MAX_BYTES);
       const names = new Set(wanted.map(file => file.name)), jobs = new Set(list.ffmpeg);
       for (const name of logs.cache.keys()) if (!names.has(name)) logs.cache.delete(name);
@@ -275,6 +367,7 @@
       const lastDay = items => items.filter(item => item.stamp >= now - L.DAY);
       logs.http = mainRead ? lastDay(parts.flatMap(part => part.http)) : null;
       logs.database = mainRead ? lastDay(parts.flatMap(part => part.database)) : null;
+      logs.denied = parts.flatMap(part => part.denied);
       const found = list.ffmpeg.filter(file => logs.cache.has(file.name)).map(file => {
         const result = logs.cache.get(file.name).data;
         return {...file, result, itemId: file.id || (result.source && result.source.id) || ""};
@@ -284,8 +377,9 @@
       await describeJobs(shown, since);
       Object.assign(logs, {listed: true, jobs: found,
         unread: list.ffmpeg.filter(file => file.created >= since && !logs.cache.has(file.name))});
-      renderHealth(); renderErrors();
+      renderHealth(); renderErrors(); renderSignIns();
     });
+    await resolveCountries();
   }
   // What was played, and by whom, for the jobs that are shown.
   async function describeJobs(shown, since) {
@@ -372,10 +466,9 @@
     if (state.busy.has("countries")) { state.countriesAgain = true; return; }
     state.countriesAgain = false;
     await locked("countries", async () => {
-      const failures = state.health && state.health.log || [];
       const wanted = new Set([...[...state.addresses.values()].map(seen => seen.ip),
         ...state.sessions.map(session => H.address(session && session.RemoteEndPoint)),
-        ...failures.map(entry => H.address(entry && entry.ShortOverview))]);
+        ...signInRows().slice(0, SIGN_INS).map(row => row.ip), ...(recentFailures() || []).map(failure => failure.ip)]);
       let changed = false, missing = false;
       for (const ip of [...wanted].filter(ip => ip && H.network(ip) === "WAN" && !state.countries.has(ip)).slice(0, 40)) {
         const v6 = ip.includes(":");
@@ -390,7 +483,7 @@
       }
       if (missing || changed) state.geoipMissing = missing;
       $("geoip-note").hidden = !state.geoipMissing;
-      if (changed) { renderUsers(); renderHealth(); }
+      if (changed) { renderUsers(); renderHealth(); renderSignIns(); }
     });
     if (state.countriesAgain) await resolveCountries();
   }
@@ -652,7 +745,7 @@
   }
   async function refreshAll() {
     await refreshUsers();
-    await Promise.allSettled([refreshSessions(), refreshHealth(), refreshLogs(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
+    await Promise.allSettled([refreshSessions(), refreshHealth(), refreshLogs(), refreshBans(), refreshAddresses(), refreshCounts(), refreshAdded(), refreshPlayed()]);
   }
   // Starting, stopping and logs belong to Cockpit's Services page: link to it when the service is here.
   const SERVICE = "jellyfin.service";
@@ -664,7 +757,7 @@
     renderHealth();
   }
   async function initialLoad() {
-    if (!window.cockpit || !M || !H || !L || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
+    if (!window.cockpit || !M || !H || !L || !B || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
     void findService();
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
@@ -712,7 +805,7 @@
       if (!document.hidden) for (const task of tasks) void task();
     }, seconds * 1000));
     every(15, refreshSessions);
-    every(60, refreshUsers, refreshHealth, refreshLogs);
+    every(60, refreshUsers, refreshHealth, refreshLogs, refreshBans);
     every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
   }
   $("service").addEventListener("click", () => cockpit.jump(`/system/services#/${SERVICE}`, cockpit.transport?.host));

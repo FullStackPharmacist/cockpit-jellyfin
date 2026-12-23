@@ -31,17 +31,30 @@ assert.deepEqual([...last.entries()].map(([id, seen]) => [id, seen.ip]), [["ab12
 // Failed sign-ins, in any language of the server's log.
 const users = [{Name: "Al"}, {Name: "Alice"}, {Name: "a.b"}];
 const failed = (text, ip, minutes = 10) => ({Type: "AuthenticationFailed", Name: text, ShortOverview: `IP: ${ip}`, Date: at(minutes)});
-const names = entries => [...H.failedSignIns(entries, users, now)].map(entry => entry.name);
+const names = entries => [...H.failedSignIns(entries, null, users, now)].map(entry => entry.name);
 assert.deepEqual(names([failed("Failed login try from Alice", "8.8.8.8"), failed("Échec de connexion de « al »", "8.8.8.8"),
   failed("Failed login try from aXb", "8.8.8.8"), failed("Failed login try from Alicia", "8.8.8.8")]), ["Alice", "Al", null, null]);
 assert.equal(names([failed("Alice", "8.8.8.8", 1441), {...failed("Alice", "8.8.8.8"), Type: "Other"}]).length, 0);
+
+// Jellyfin's activity log leaves out unknown and disabled accounts: its server log has every refusal.
+const refused = (name, ip, minutes, seconds = 0) => ({name, address: ip, stamp: now - minutes * 60000 + seconds * 1000});
+const both = (entries, denied, period) => plain(H.failedSignIns(entries, denied, users, now, period)).map(f => [f.name, f.account, f.ip, (now - f.stamp) / 60000]);
+assert.deepEqual(both([failed("Failed login try from Alice", "8.8.8.8", 10)], [refused("alice", "::ffff:8.8.8.8", 10, 1), refused("demo", "8.8.8.8", 9)]).map(f => f.slice(0, 3)),
+  [["Alice", "known Alice", "8.8.8.8"], [null, "text demo", "8.8.8.8"]], "recorded twice, counted once; demo is in the server log only");
+assert.equal(both([failed("Failed login try from Alice", "8.8.8.8", 10), failed("Failed login try from Alice", "8.8.8.8", 10)], [refused("Alice", "8.8.8.8", 10)]).length, 2, "one for one");
+assert.equal(both([failed("Failed login try from Alice", "8.8.8.8", 10)], [refused("Alice", "8.8.8.8", 12), refused("Alice", "9.9.9.9", 10)]).length, 3);
+assert.equal(both([failed("Failed login try from Alice", "8.8.8.8", 10)], null).length, 1, "the activity log alone");
+assert.equal(both(null, [refused("al", "8.8.8.8", 10)])[0][0], "Al", "the server log alone");
+assert.equal(H.failedSignIns(null, null, users, now), null, "neither could be read");
+assert.equal(both([], [refused("x", "8.8.8.8", 1441)]).length, 0);
+assert.equal(both([], [refused("x", "8.8.8.8", 1441)], 2 * 86400000).length, 1);
 
 const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 const show = {ago: stamp => `${Math.round((now - stamp) / 60000)}m ago`, place: ip => `${ip} (X)`, streams: 2};
 const well = {info: {HasPendingRestart: false}, tasks: [{Name: "New"}, {LastExecutionResult: {Status: "Completed"}}],
   plugins: [{Status: "Active"}, {Status: "Disabled"}], failures: [], database: {healthy: true, errors: []}, http: []};
 const review = (data, options) => plain(H.review({...well, ...data}, {...show, ...options}));
-const signIns = entries => review({failures: H.failedSignIns(entries, users, now)});
+const signIns = entries => review({failures: H.failedSignIns(entries, null, users, now)});
 const value = (result, key) => { const check = result.checks.find(c => c.key === key); return `${check.level}: ${check.value}`; };
 
 let result = review({});
@@ -97,6 +110,32 @@ result = review({http: [0, 1, 2].flatMap(n => gone("GET", "/Artists", 1, "", `5e
 assert.deepEqual(result.issues.map(i => i.title), ["The same request keeps failing"], "different IDs are still the same request");
 result = review({http: [request("/A", 1), request("/A", 2), request("/B", 3), request("/B", 4)]});
 assert.equal(result.issues.length, 0, "a general message does not make two requests one cause");
+const tries = (name, ips) => H.failedSignIns(ips.map((ip, i) => failed(`Failed login try from ${name}`, ip, 10 + i)), null, users, now);
+assert.equal(value(review({failures: [], signInLog: false}), "signins"), "unknown: Log not checked", "never reported as no failures");
+assert.equal(value(review({failures: tries("Alice", ["8.8.8.8"]), signInLog: false}), "signins"), "ok: 1 failed");
+assert.equal(value(review({failures: undefined}), "signins"), "unknown: Checking…");
+// Sign-ins already dealt with: amber when the address is banned by Jellyfin's jail, or the account disabled.
+const issue = (failures, options) => { const {issues} = review({failures}, options); return [issues[0].level, issues[0].detail, issues[0].advice]; };
+const own = {banned: ip => ip === "8.8.8.8" ? {own: true} : ip === "9.9.9.9" ? {jails: ["sshd"]} : null};
+const five = ip => Array(5).fill(ip), change = "If it isn't Alice, change the password in Jellyfin.";
+assert.deepEqual(issue(tries("Alice", five("8.8.8.8")), own), ["warn", "All from 8.8.8.8 (X), the last one 10m ago. The address is banned.", change]);
+assert.deepEqual(issue(tries("Alice", five("9.9.9.9")), own), ["bad", "All from 9.9.9.9 (X), the last one 10m ago. Banned by another jail (sshd).", change],
+  "another jail may block other ports only");
+assert.deepEqual(issue(tries("Alice", five("1.1.1.1")), own), ["bad", "All from 1.1.1.1 (X), the last one 10m ago.", change]);
+assert.deepEqual(issue(tries("Alice", ["8.8.8.8", "8.8.8.8", "8.8.8.8", "1.1.1.1", "9.9.9.9"]), own),
+  ["bad", "From 3 addresses, the last one 10m ago. 1 of them is banned. 1 banned by another jail (sshd).", change]);
+assert.equal(issue(tries("Alice", ["8.8.8.8", "8.8.8.8", "8.8.8.8", "8.8.8.8", "none"]), own)[0], "bad", "an unknown address is not known to be banned");
+assert.deepEqual(issue(tries("nobody", five("8.8.8.8")), own).slice(0, 3),
+  ["warn", "All from 8.8.8.8 (X), the last one 10m ago. The address is banned.", "Nothing to do while the ban lasts."]);
+assert.deepEqual(issue(tries("Alice", five("1.1.1.1")), {disabled: name => name === "Alice"}),
+  ["warn", "All from 1.1.1.1 (X), the last one 10m ago. The account is disabled.",
+    "If it was Alice, enable the account again in Jellyfin. If not, leave it disabled and change the password first."]);
+const spray = H.failedSignIns(["Alice", "Al", "zed"].map(name => failed(`Failed login try from ${name}`, "8.8.8.8")), null, users, now);
+assert.deepEqual(issue(spray, own), ["warn", "3 failed sign-ins from 8.8.8.8 (X), the last one 10m ago. The address is banned.", "Nothing to do while the ban lasts."]);
+assert.equal(issue(spray, {})[0], "bad");
+result = review({failures: tries("Alice", five("8.8.8.8")), tasks: [{Name: "Scan", LastExecutionResult: {Status: "Failed"}}]}, own);
+assert.deepEqual(result.issues.map(i => i.level), ["bad", "warn"], "what is dealt with comes after what is not");
+assert.equal(value(result, "signins"), "warn: 5 failed");
 // The most serious come first, and Restart needed stays last, with its button.
 result = review({info: {HasPendingRestart: true}, database: {healthy: false, errors: []},
   http: [1, 2, 3].map(n => request("/Sessions", n))});

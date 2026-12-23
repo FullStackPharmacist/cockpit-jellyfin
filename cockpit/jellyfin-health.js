@@ -50,19 +50,37 @@
     }
     return newest;
   }
-  // Jellyfin logs no account ID for a failure, and its text follows the server's language:
-  // look for a known name in it, and otherwise tell accounts apart by the whole text.
-  function failedSignIns(entries, users, now) {
+  /* Failed sign-ins, newest or not, from Jellyfin's two sources. entries: its activity log, which has no
+   * account ID and follows the server's language: look for a known name in the text, and otherwise tell
+   * accounts apart by the whole text. denied: its server log, with every refusal and the exact name.
+   * What both recorded counts once. Either can be null; null when both are. */
+  function failedSignIns(entries, denied, users, now, period = DAY) {
+    if (!entries && !denied) return null;
     const names = (users || []).map(user => String(user.Name || "")).filter(Boolean)
       .sort((a, b) => b.length - a.length)
       .map(name => [name, new RegExp(`(?<![\\p{L}\\p{N}_])${name.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "iu")]);
-    return (entries || []).filter(entry => entry && entry.Type === "AuthenticationFailed" && epoch(entry.Date) > now - DAY)
+    const failure = (name, text, ip, stamp) => ({name: name || null, account: name ? `known ${name}` : `text ${text}`, ip, stamp});
+    const refused = (denied || []).filter(entry => entry.stamp > now - period).map(entry => {
+      const known = names.find(([name]) => name.toLowerCase() === entry.name.toLowerCase());
+      // typed: a name that matches no account, as it was entered. Only the server log has it.
+      return {...failure(known && known[0], entry.name.toLowerCase(), address(entry.address), entry.stamp), ...(known ? {} : {typed: entry.name})};
+    });
+    const left = new Map();
+    for (const entry of refused) {
+      if (!left.has(entry.ip)) left.set(entry.ip, []);
+      left.get(entry.ip).push(entry.stamp);
+    }
+    const others = (entries || []).filter(entry => entry && entry.Type === "AuthenticationFailed" && epoch(entry.Date) > now - period)
       .map(entry => {
-        const text = String(entry.Name || "");
-        const known = names.find(([, pattern]) => pattern.test(text));
-        return {name: known ? known[0] : null, account: known ? `known ${known[0]}` : `text ${text}`,
-          ip: address(entry.ShortOverview), stamp: epoch(entry.Date)};
+        const text = String(entry.Name || ""), known = names.find(([, pattern]) => pattern.test(text));
+        return failure(known && known[0], text, address(entry.ShortOverview), epoch(entry.Date));
+      }).filter(entry => {
+        // Jellyfin writes both within moments.
+        const stamps = left.get(entry.ip) || [], same = stamps.findIndex(stamp => Math.abs(stamp - entry.stamp) <= 5000);
+        if (same >= 0) stamps.splice(same, 1);
+        return same < 0;
       });
+    return [...refused, ...others];
   }
   function groupBy(items, key) {
     const groups = new Map();
@@ -72,25 +90,38 @@
     }
     return [...groups.values()];
   }
-  function signInIssues(failures, {ago, place}) {
-    const issues = [];
+  // Whether the addresses of these failures are banned. Only the jail made for Jellyfin settles it:
+  // another one may block other ports only.
+  function banState(group, banned) {
+    const ips = [...new Set(group.map(failure => failure.ip))], bans = ips.map(ip => ip && banned ? banned(ip) : null);
+    const own = bans.filter(ban => ban && ban.own).length, others = bans.filter(ban => ban && !ban.own), one = ips.length === 1;
+    const jails = [...new Set(others.flatMap(ban => ban.jails))].join(", ");
+    return {settled: own === ips.length, text: [
+      own === ips.length ? (one ? "The address is banned." : "All are banned.") : own ? `${own} of them ${own === 1 ? "is" : "are"} banned.` : "",
+      others.length ? `${one ? "Banned" : `${others.length} banned`} by another jail (${jails}).` : ""].filter(Boolean).join(" ")};
+  }
+  function signInIssues(failures, {ago, place, banned, disabled}) {
+    const issues = [], block = "If you don't recognise the address, block it in your firewall.", wait = "Nothing to do while the ban lasts.";
     const last = group => Math.max(...group.map(failure => failure.stamp));
     for (const group of groupBy(failures, failure => failure.account)) {
       if (group.length < PER_ACCOUNT) continue;
       const name = group[0].name, from = [...new Set(group.map(failure => failure.ip).filter(Boolean))];
       const source = from.length === 1 ? `All from ${place(from[0])}` : from.length ? `From ${from.length} addresses` : "Address unknown";
-      issues.push({check: "signins", level: "bad", stamp: last(group),
+      const ban = banState(group, banned), off = Boolean(name && disabled && disabled(name));
+      issues.push({check: "signins", level: ban.settled || off ? "warn" : "bad", stamp: last(group),
         title: `${group.length} failed sign-ins for ${name || "an account that does not exist"}`,
-        detail: `${source}, the last one ${ago(last(group))}.`,
-        advice: name ? `If it isn't ${name}, change the password in Jellyfin.` : "If you don't recognise the address, block it in your firewall."});
+        detail: [`${source}, the last one ${ago(last(group))}.`, ban.text, off ? "The account is disabled." : ""].filter(Boolean).join(" "),
+        advice: off ? `If it was ${name}, enable the account again in Jellyfin. If not, leave it disabled and change the password first.` :
+          name ? `If it isn't ${name}, change the password in Jellyfin.` : ban.settled ? wait : block});
     }
     for (const group of groupBy(failures, failure => failure.ip)) {
       const accounts = new Set(group.map(failure => failure.account)).size;
       if (accounts < ACCOUNTS_PER_ADDRESS) continue;
-      issues.push({check: "signins", level: "bad", stamp: last(group),
+      const ban = banState(group, banned);
+      issues.push({check: "signins", level: ban.settled ? "warn" : "bad", stamp: last(group),
         title: `${accounts} accounts tried from one address`,
-        detail: `${group.length} failed sign-ins from ${place(group[0].ip)}, the last one ${ago(last(group))}.`,
-        advice: "If you don't recognise the address, block it in your firewall."});
+        detail: [`${group.length} failed sign-ins from ${place(group[0].ip)}, the last one ${ago(last(group))}.`, ban.text].filter(Boolean).join(" "),
+        advice: ban.settled ? wait : block});
     }
     return issues.sort((a, b) => b.stamp - a.stamp);
   }
@@ -147,8 +178,9 @@
     });
   }
   /* data: {info, tasks, plugins, failures, database: {healthy, errors}, http}, each null when it could not
-   * be read, and database and http undefined while they are still being read.
-   * show: {ago(stamp), place(ip), user(id), streams}. Issues come most serious first. */
+   * be read, and failures, database and http undefined while they are still being read. signInLog: false
+   * when the server log was not read.
+   * show: {ago(stamp), place(ip), user(id), disabled(name), banned(ip), streams}. Issues come most serious first. */
   function review(data, show) {
     const issues = [], checks = [];
     const add = (key, label, source, value) => {
@@ -190,6 +222,8 @@
     add("plugins", "Plugins", data.plugins, bad => bad ? `${bad} not working` :
       `${data.plugins.filter(plugin => plugin && plugin.Status === "Active").length} active`);
     add("signins", "Sign-ins", data.failures, () => data.failures.length ? `${data.failures.length} failed` : "No failures");
+    // The activity log alone misses unknown and disabled accounts: no failures needs the server log too.
+    if (data.failures && !data.failures.length && data.signInLog === false) Object.assign(checks.at(-1), {level: "unknown", value: "Log not checked"});
     const rank = {bad: 0, warn: 1};
     // Restart needed stays last: its button belongs at the end.
     issues.sort((a, b) => Boolean(a.restart) - Boolean(b.restart) || (rank[a.level] ?? 2) - (rank[b.level] ?? 2));

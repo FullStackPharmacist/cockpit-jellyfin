@@ -48,7 +48,8 @@
     return result;
   }
   function settings(parsed) {
-    const sections = {server: ["url", "allow_insecure_connections", "allow_untrusted_certificates"], authentication: ["api_key"], display: ["active_within_seconds", "recent_limit"]};
+    const sections = {server: ["url", "allow_insecure_connections", "allow_untrusted_certificates"], authentication: ["api_key"], display: ["active_within_seconds", "recent_limit"],
+      fail2ban: ["jail"]};
     const out = {};
     const warnings = [];
     for (const name of Object.keys(parsed)) {
@@ -71,6 +72,11 @@
         warnings.push(`Invalid ${section}.${key}; using ${fallback}.`);
         out[key] = fallback;
       }
+    }
+    // The name becomes an argument of fail2ban-client: it must not look like an option.
+    if (Object.hasOwn(out, "jail") && !(typeof out.jail === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(out.jail))) {
+      warnings.push("Invalid fail2ban.jail; bans are not shown.");
+      delete out.jail;
     }
     return {settings: out, warnings};
   }

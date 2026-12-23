@@ -79,6 +79,16 @@ assert.deepEqual(plain(L.httpErrors(lines).map(e => [e.method, e.path, e.reason]
 assert.equal(L.httpErrors(L.entries('[2026-12-21 11:24:21.819 +01:00] [ERR] Error processing request. URL "GET" "/Users/0123456789abcdef0123456789abcdef/Items".'))[0].user,
   "0123456789abcdef0123456789abcdef", "the address says who");
 assert.equal(L.httpErrors(lines)[0].user, "");
+// Refused sign-ins, in the forms Jellyfin writes, with or without quotes.
+const refusals = ['Authentication request for "demo" has been denied (IP: "198.51.100.23").', 'Authentication request for al ice has been denied (IP: 2001:db8::1).',
+  'Authentication request for "carol" has been denied because this account is currently disabled (IP: "203.0.113.7").',
+  'Authentication request without username has been denied (IP: "203.0.113.7").',
+  'Authentication request for "x has been denied (IP: "1.1.1.1")." has been denied (IP: "203.0.113.9").',
+  'Authentication request for "bob" has succeeded.', 'Invalid user'].map(message => `[2026-12-22 14:09:36.031 +01:00] [INF] ${message}`).join("\n");
+assert.deepEqual(plain(L.server(refusals).denied).map(d => [d.name, d.address]), [["demo", "198.51.100.23"], ["al ice", "2001:db8::1"], ["carol", "203.0.113.7"],
+  ["", "203.0.113.7"], ['x has been denied (IP: "1.1.1.1").', "203.0.113.9"]], "a made-up name cannot blame another address");
+assert.equal(L.server(refusals).denied[0].stamp, Date.parse("2026-12-22T13:09:36.031Z"));
+assert.equal(L.server(refusals).http.length, 0);
 assert.deepEqual(plain(L.databaseErrors(lines).map(e => e.reason)),
   ["Failed executing DbCommand (5ms) Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 5: 'database is locked'."]);
 const crashes = L.crashes(lines);

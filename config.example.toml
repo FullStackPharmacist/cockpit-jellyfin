@@ -22,3 +22,8 @@ api_key = "REPLACE_WITH_JELLYFIN_API_KEY"
 active_within_seconds = 300
 # Maximum recent activity items fetched per query (3–30).
 recent_limit = 12
+
+# Optional: show the bans of the fail2ban jail that protects Jellyfin. It needs
+# fail2ban on this machine. Remove the "#" from both lines and use your own jail's name.
+# [fail2ban]
+# jail = "jellyfin"

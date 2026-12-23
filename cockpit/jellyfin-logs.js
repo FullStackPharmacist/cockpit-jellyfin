@@ -187,7 +187,16 @@
   // What the page needs from a server log. understood: at least one line had a known form.
   function server(text) {
     const list = entries(text);
-    return {understood: list.length > 0, http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list)};
+    return {understood: list.length > 0, http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list), denied: denied(list)};
+  }
+  // Sign-ins Jellyfin refused. Its activity log leaves out those for unknown and disabled accounts.
+  function denied(list) {
+    const out = [];
+    for (const entry of list) {
+      const refused = /^Authentication request (?:for (.*) |without username )has been denied\b.*\(IP: "?([^"()]*)"?\)\.?$/.exec(entry.message);
+      if (refused) out.push({stamp: entry.stamp, name: unquote(refused[1] || ""), address: refused[2]});
+    }
+    return out.slice(-5000);
   }
   const serious = entry => entry.level === "ERR" || entry.level === "FTL";
   const unquote = value => value.replace(/^"(.*)"$/, "$1");

@@ -29,4 +29,17 @@ assert.equal(read("[server]\nport = 1234 # removed\n[extra]\nfoo = 3\n").warning
 for (const text of ["[server\n", '[server]\nurl = "https://one.example"\nurl = "https://two.example"\n',
   '[authentication]\napi_key = "unterminated', "[server]\nurl = [1]\n", 'url = "https://no-section.example"\n'])
   assert.throws(() => parseToml(text));
+
+// fail2ban's jail: optional, off in the example, and never something that looks like an option.
+const jail = value => read(`[fail2ban]\njail = ${value}\n`);
+assert.equal(withKey("A".repeat(16)).jail, "", "no jail unless configured");
+assert.ok(template.includes("# [fail2ban]\n# jail = "));
+const enabled = read(template.replace("# [fail2ban]\n# jail", "[fail2ban]\njail").replace("REPLACE_WITH_JELLYFIN_API_KEY", "A".repeat(16)));
+assert.equal(validateConfig(enabled.settings).jail, "jellyfin");
+assert.equal(enabled.warnings.length, 0);
+assert.equal(jail('"jellyfin-auth"').settings.jail, "jellyfin-auth");
+for (const value of ['"--all"', '"-h"', '""', '"a b"', '"a;b"', "true", "3"]) {
+  assert.equal(jail(value).settings.jail, undefined, value);
+  assert.deepEqual([...jail(value).warnings], ["Invalid fail2ban.jail; bans are not shown."]);
+}
 console.log("Configuration checks passed.");

@@ -57,6 +57,7 @@ let sessions = [
 let info = {ServerName: "Test", Version: "1", HasPendingRestart: false}, plugins = [{Name: "One", Status: "Active"}];
 let serviceState = "loaded", down = false;
 const jumps = [];
+let jail, jailBans = "", otherBans = "[]", asked = [], activityDown = false;
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
 // Jellyfin's logs, as its API lists and serves them.
@@ -89,6 +90,7 @@ const api = {
       case "/ScheduledTasks": return JSON.stringify([{Name: "Scan", LastExecutionResult: {Status: "Completed"}}]);
       case "/Plugins": if (!plugins) throw Error("down"); return JSON.stringify(plugins);
       case "/System/ActivityLog/Entries": if (params.hasUserId) return JSON.stringify({Items: playback});
+        if (activityDown && params.limit === 1000) throw Error("down");
         return JSON.stringify({Items: params.type === "SessionStarted" ?
         [{Type: "SessionStarted", UserId: "bob", ShortOverview: "IP address: 8.8.8.8", Date: ago(300)}] : failures});
       case "/Items/Counts": return JSON.stringify({MovieCount: 2, SeriesCount: 0, EpisodeCount: 0, AlbumCount: 0, SongCount: 0});
@@ -106,9 +108,16 @@ const api = {
   }
 };
 const cockpit = {
-  spawn: async command => {
+  spawn: async (command, options = {}) => {
     if (command[0] === "/usr/bin/stat") return "0:0 600";
     if (command[0] === "/usr/bin/systemctl") return `${serviceState}\n`;
+    if (command[0] === "/usr/bin/date") return "+0000\n";
+    if (command[0] === "/usr/bin/fail2ban-client") {
+      asked.push([command.slice(1).join(" "), options.superuser]);
+      const answer = command[1] === "banned" ? otherBans : jailBans;
+      if (answer === null) throw Error("not running");
+      return answer;
+    }
     spawned.push(command);
     // Slower than the API, so that requests for other addresses arrive meanwhile.
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
@@ -125,14 +134,14 @@ const window = {
   JellyfinConfig: {
     parseToml: () => ({}),
     settings: () => ({settings: {
-      url: "http://127.0.0.1:8096/media", api_key: "ABCDEFGHIJKLMNOPQRSTUVWX"
+      url: "http://127.0.0.1:8096/media", api_key: "ABCDEFGHIJKLMNOPQRSTUVWX", jail
     }, warnings: []})
   }
 };
 const sandbox = {document, window, cockpit, setInterval: () => 1, clearInterval() {},
   setTimeout: action => setImmediate(action), Date, URL, console};
 const assets = path.join(__dirname, "../cockpit");
-for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin-logs.js", "jellyfin.js"])
+for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin-logs.js", "jellyfin-bans.js", "jellyfin.js"])
   vm.runInNewContext(fs.readFileSync(path.join(assets, filename), "utf8"), sandbox,
     {filename});
 
@@ -316,6 +325,7 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   await refresh();
   assert.equal($("connection").textContent, "API unavailable");
   assert.match(text($("health-issues")), /No check could be read\. Open Service above/);
+  assert.doesNotMatch($("signins-count").textContent, /\b0 in 24 hours/, "not checked is not the same as none");
   down = false;
   await refresh();
 
@@ -326,11 +336,105 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.match(text($("users")), /WAN\|1\.1\.1\.1/);
   assert.equal($("geoip-note").hidden, false);
 
+  // Failed sign-ins: from both of Jellyfin's logs, without fail2ban when no jail is configured.
+  geoip = true;
+  assert.deepEqual(asked, []);
+  const table = () => $("signins").children.map(row => row.children.map(text));
+  const utc = minutes => new Date(Date.now() - minutes * 60000).toISOString().slice(0, 19).replace("T", " ");
+  const refuse = (minutes, name, ip) => `[${utc(minutes)}.000 +00:00] [INF] Authentication request for "${name}" has been denied (IP: "${ip}").`;
+  const serverLog = (...lines) => { logTexts["log_signins.log"] = lines.join("\n");
+    logFiles = [{Name: "log_signins.log", Size: logTexts["log_signins.log"].length, DateCreated: ago(6000), DateModified: ago(0)}]; };
+  failures = [{Type: "AuthenticationFailed", Name: "Failed login try from Bob", ShortOverview: "IP address: 9.9.9.9", Date: ago(18)}];
+  serverLog(refuse(18, "bob", "9.9.9.9"), refuse(17, "demo", "9.9.9.9"));
+  await refresh();
+  assert.match(text($("health-checks")), /Sign-ins\|.*2 failed/, "demo does not exist: only the server log has it, and Bob counts once");
+  assert.equal($("signins-panel").hidden, false);
+  assert.equal($("signins-count").textContent, "2 in 24 hours");
+  assert.equal($("signins-ban").hidden, true, "no jail, no Ban column");
+  assert.equal(table().length, 1);
+  assert.match(table()[0][0], /US\|9\.9\.9\.9/);
+  assert.deepEqual(table()[0].slice(1), ["Bob, demo (unknown)", "2", "17m ago"]);
+  assert.match($("signins-note").textContent, /^Covers the past 24 hours\.$/);
+  // Guessing names that do not exist is an issue too.
+  serverLog(...["admin", "root", "test"].map((name, n) => refuse(10 + n, name, "9.9.9.9")));
+  failures = [];
+  await refresh();
+  assert.match(text($("health-issues")), /3 accounts tried from one address/);
+  serverLog("[2026-12-22 14:09:36.031 +01:00] [INF] Nothing");
+  await refresh();
+  assert.equal($("signins-panel").hidden, true, "nobody failed: no card");
+  assert.match(text($("health-checks")), /Sign-ins\|.*No failures/);
+  logFiles = [{...quiet, Name: "log_gone.log"}];
+  await refresh();
+  assert.match(text($("health-checks")), /Sign-ins\|.*Log not checked/);
+  assert.deepEqual(asked, []);
+
+  // With a jail: its bans, and those of other jails that concern Jellyfin.
+  jail = "jellyfin-auth";
+  serverLog("[2026-12-22 14:09:36.031 +01:00] [INF] Nothing");
+  const load = async () => { vm.runInNewContext(fs.readFileSync(path.join(assets, "jellyfin.js"), "utf8"), sandbox); await settle(); };
+  await load();
+  assert.deepEqual(asked, [["get jellyfin-auth banip --with-time", "require"], ["banned", "require"]]);
+  assert.equal($("signins-panel").hidden, true, "nobody failed or is banned: no card");
+  const ban = (ip, minutes, seconds) => `${ip} \t${utc(minutes)} + ${seconds} = ${seconds < 0 ? "9999-12-31 23:59:59" : utc(minutes - seconds / 60)}`;
+  jailBans = [ban("9.9.9.9", 17, 172800), ban("1.0.0.1", 40, -1)].join("\n");
+  otherBans = "[{'sshd': ['4.4.4.4', '5.5.5.5']}, {'jellyfin-auth': ['9.9.9.9', '1.0.0.1']}]";
+  failures = Array.from({length: 5}, () => ({Type: "AuthenticationFailed", Name: "Failed login try from Bob", ShortOverview: "IP address: 9.9.9.9", Date: ago(18)}));
+  serverLog(refuse(4000, "guest1", "5.5.5.5"), refuse(3000, "carol", "9.9.9.9"), refuse(60, "alice", "8.8.4.4"));
+  await refresh();
+  assert.equal($("signins-count").textContent, "6 in 24 hours · 2 banned by jellyfin-auth · 1 by another jail");
+  assert.equal($("signins-ban").hidden, false);
+  let rows = table();
+  assert.equal(rows.length, 4, "an address banned elsewhere that never tried Jellyfin is left out");
+  assert.deepEqual(rows[0].slice(1, 4), ["Bob, carol", "6", "18m ago"], "all that is recorded for a banned address");
+  assert.match(rows[0][4], /^Until (tomorrow|\d+ \w{3}|\w{3} \d+)( |, )/);
+  assert.deepEqual(rows[1].slice(1), ["No record in Jellyfin", "", "", "Permanent"]);
+  assert.deepEqual(rows[2].slice(1), ["Alice", "1", "1h ago", "Not banned"]);
+  assert.deepEqual(rows[3].slice(1), ["guest1 (unknown)", "1", "2d ago", "By another jail (sshd)"]);
+  assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|All from 9\.9\.9\.9 \(United States\), the last one 18m ago\. The address is banned\./);
+  assert.match($("health-issues").children.find(row => /Bob/.test(text(row))).className, /level-warn/);
+  users.find(user => user.Name === "Bob").Policy.IsDisabled = true;
+  await refresh();
+  assert.match(text($("health-issues")), /The address is banned\. The account is disabled\.\|→ If it was Bob/);
+  // Older records cannot be read, or the other jails cannot: said, not guessed.
+  activityDown = true;
+  otherBans = null;
+  await refresh();
+  assert.equal(table().find(row => /1\.0\.0\.1/.test(row[0]))[1], "Could not check");
+  assert.match($("signins-note").textContent, /other jails could not be read/);
+  activityDown = false;
+  jailBans = Array.from({length: 17}, (_, i) => ban(`7.7.7.${i}`, i + 1, 86400)).join("\n");
+  otherBans = "[]";
+  await refresh();
+  rows = table();
+  assert.equal(rows.length, 6);
+  assert.match(rows[0][0], /7\.7\.7\.0/, "the most recent first");
+  assert.deepEqual(rows[5], ["and 14 more"]);
+  assert.doesNotMatch($("signins-note").textContent, /other jails/);
+  // The jail cannot be read, or its answer is not understood: never the same as nobody banned.
+  for (const answer of [null, "something new"]) {
+    jailBans = answer;
+    await refresh();
+    assert.equal(table().length, 2, "the failed sign-ins stay");
+    assert.equal($("signins-ban").hidden, true);
+    assert.match($("signins-count").textContent, /bans not checked/);
+    assert.match($("signins-note").textContent, /jail “jellyfin-auth” could not be read/);
+    assert.doesNotMatch(text($("health-issues")), /is banned/);
+  }
+  failures = [];
+  serverLog("[2026-12-22 14:09:36.031 +01:00] [INF] Nothing");
+  await refresh();
+  assert.equal($("signins-panel").hidden, false, "an unread jail is said even without failures");
+  assert.equal($("signins-table").hidden, true);
+  jailBans = "";
+  await refresh();
+  assert.equal($("signins-panel").hidden, true, "the bans ended");
+  assert.deepEqual(writes, ["POST /System/Restart"], "bans write nothing");
+
   // No such service on this machine: no link to it. Load the page again to check.
   serviceState = "not-found";
   $("service").hidden = true;
-  vm.runInNewContext(fs.readFileSync(path.join(assets, "jellyfin.js"), "utf8"), sandbox);
-  await settle();
+  await load();
   assert.equal($("service").hidden, true);
-  console.log("Page tests passed: library, users, health and restart.");
+  console.log("Page tests passed: library, users, health, restart and bans.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -24,11 +24,15 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 | HTTP errors | in 24 hours, the same request failed 3 times, or the same error came back 3 times |
 | Scheduled tasks | a task's last run failed |
 | Plugins | a plugin malfunctions or isn't supported |
-| Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts |
+| Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts. Amber instead of red once the account is disabled or the address banned |
 
 **Playback errors** lists the conversions and repackagings that failed in the past 1, 2 or 3 days, grouped by cause, each with what to do. A cause turns red after 3 failures. It names who was watching only when one person alone played that item. It covers only what Jellyfin converted or repackaged: direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never counted.
 
-Both read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
+The database, HTTP, sign-in and playback checks read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
+
+**Failed sign-ins** lists the addresses that failed to sign in during the past 24 hours, with the accounts tried. It appears only when there are some. Names that match no account are shown as they were typed, marked "unknown". One may be a password entered in the wrong field, so check before sharing a screenshot.
+
+If you use fail2ban, name the jail that protects Jellyfin in the configuration: the table then adds that jail's current bans and when they end. It also says when another jail bans an address that failed to sign in to Jellyfin. The page never bans or unbans.
 
 It can change only two things:
 
@@ -42,6 +46,7 @@ Limits:
 - It needs a Jellyfin API key, which has full administrator rights. The key is stored in a file only root can read, and is held in your browser's memory while the page is open.
 - Only Cockpit users with administrator access can use the page.
 - Jellyfin keeps only the last play of each item, so "Recently played" isn't a full history.
+- Bans are read from fail2ban (0.11.1 or later) on the machine Cockpit manages, not from another proxy or firewall.
 - Countries are estimates, looked up on the server. No address is sent elsewhere.
 
 ## Install
@@ -63,6 +68,13 @@ sudoedit /etc/cockpit/cockpit-jellyfin.toml
 The file explains each setting, including the base URL if your Jellyfin has one. If Jellyfin runs on another machine, use HTTPS: plain HTTP is refused unless you allow it, because it would expose the key.
 
 If Jellyfin is behind a reverse proxy, add the proxy to **Known proxies** in Jellyfin's networking settings. Jellyfin then reports the real address of each client instead of the proxy's.
+
+To show fail2ban's bans, add your own jail's name:
+
+```toml
+[fail2ban]
+jail = "jellyfin"
+```
 
 Then open Jellyfin in Cockpit's menu. The page reports invalid settings.
 
