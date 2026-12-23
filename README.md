@@ -4,7 +4,7 @@ A [Cockpit](https://cockpit-project.org/) page that shows what needs your attent
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: server health, live playback, playback errors, users and library">
+  <img src="docs/screenshot-light.png" alt="The Jellyfin page in Cockpit: server health, live playback, playback errors, users, failed sign-ins and library">
 </picture>
 
 *Shown with made-up data.*
