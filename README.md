@@ -1,6 +1,6 @@
 # Cockpit Jellyfin
 
-A [Cockpit](https://cockpit-project.org/) plugin for monitoring a Jellyfin server: what needs your attention, who is watching, which playback failed and why, failed sign-ins and fail2ban bans, and what was recently played or added.
+A [Cockpit](https://cockpit-project.org/) plugin for monitoring a [Jellyfin](https://jellyfin.org/) server: what needs your attention, who is watching, which playback failed and why, failed sign-ins and [fail2ban](https://github.com/fail2ban/fail2ban) bans, and what was recently played or added.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
