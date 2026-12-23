@@ -3,8 +3,12 @@
 (function (root) {
   function epoch(value) {
     const millis = Date.parse(value || "");
-    return Number.isFinite(millis) ? millis : 0;
+    // Jellyfin writes a date it doesn't have as the year 1.
+    return millis > 0 ? millis : 0;
   }
+  // When a session last played something, and when it last did anything.
+  const lastPlayback = session => epoch(session.LastPlaybackCheckIn) || epoch(session.LastActivityDate);
+  const lastSeen = session => Math.max(epoch(session.LastPlaybackCheckIn), epoch(session.LastActivityDate));
   function title(item) {
     if (!item || typeof item !== "object") return "Unknown item";
     if (item.Type !== "Episode") return String(item.Name || "Untitled");
@@ -121,7 +125,7 @@
     const cutoff = (now || Date.now()) - activeSeconds * 1000;
     return (Array.isArray(sessions) ? sessions : []).filter(s => {
       if (!s || !s.NowPlayingItem || s.IsActive === false) return false;
-      const observed = epoch(s.LastPlaybackCheckIn || s.LastActivityDate);
+      const observed = lastPlayback(s);
       return observed && observed >= cutoff;
     }).map(s => {
       const item = s.NowPlayingItem;
@@ -140,10 +144,10 @@
   }
   function currentUserStatus(user, sessions, activeSeconds, now) {
     const cutoff = (now || Date.now()) - activeSeconds * 1000;
-    const sessionsForUser = (sessions || []).filter(s => s && String(s.UserId) === String(user.Id) && s.IsActive !== false &&
-      epoch(s.LastPlaybackCheckIn || s.LastActivityDate) >= cutoff);
-    if (sessionsForUser.some(s => s.NowPlayingItem && !(s.PlayState && s.PlayState.IsPaused))) return "Playing";
-    if (sessionsForUser.some(s => s.NowPlayingItem)) return "Paused";
+    const sessionsForUser = (sessions || []).filter(s => s && String(s.UserId) === String(user.Id) && s.IsActive !== false && lastSeen(s) >= cutoff);
+    const playing = sessionsForUser.filter(s => s.NowPlayingItem && lastPlayback(s) >= cutoff);
+    if (playing.some(s => !(s.PlayState && s.PlayState.IsPaused))) return "Playing";
+    if (playing.length) return "Paused";
     return sessionsForUser.length ? "Recently active" : "Inactive";
   }
   function connectionOptions(urlValue, allowInsecure, allowUntrusted) {
@@ -183,5 +187,5 @@
     return {url: data.url, connection, base, allow_insecure_connections, allow_untrusted_certificates,
       api_key: data.api_key, active_within_seconds: active, recent_limit: limit, jail: data.jail || ""};
   }
-  root.JellyfinModel = Object.freeze({epoch, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});
+  root.JellyfinModel = Object.freeze({epoch, lastSeen, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});
 })(window);

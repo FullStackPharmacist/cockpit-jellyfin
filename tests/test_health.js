@@ -28,12 +28,26 @@ const last = H.lastAddresses([started("AB-12", "10.0.0.1", 50), started("ab12", 
   {...started("d", "8.8.4.4", 1), Type: "SessionEnded"}]);
 assert.deepEqual([...last.entries()].map(([id, seen]) => [id, seen.ip]), [["ab12", "8.8.8.8"]]);
 
+// Someone who browses is there, whether they last played something long ago or never: Jellyfin then writes the year 1.
+const status = session => M.currentUserStatus({Id: "a"}, [{UserId: "a", LastActivityDate: at(0), ...session}], 300, now);
+const film = {NowPlayingItem: {Name: "Film"}}, never = "0001-01-01T00:00:00.0000000Z";
+assert.equal(M.epoch(never), 0);
+for (const LastPlaybackCheckIn of [never, at(60), undefined]) assert.equal(status({LastPlaybackCheckIn}), "Recently active");
+assert.equal(status({LastPlaybackCheckIn: at(1), LastActivityDate: at(60)}), "Recently active");
+assert.equal(status({LastPlaybackCheckIn: at(60), LastActivityDate: at(60)}), "Inactive");
+assert.equal(status({...film, LastPlaybackCheckIn: at(1)}), "Playing");
+assert.equal(status({...film, LastPlaybackCheckIn: at(1), PlayState: {IsPaused: true}}), "Paused");
+assert.equal(status({...film, LastPlaybackCheckIn: at(60)}), "Recently active", "a player that went silent plays nothing");
+
 // Failed sign-ins, in any language of the server's log.
 const users = [{Name: "Al"}, {Name: "Alice"}, {Name: "a.b"}];
 const failed = (text, ip, minutes = 10) => ({Type: "AuthenticationFailed", Name: text, ShortOverview: `IP: ${ip}`, Date: at(minutes)});
 const names = entries => [...H.failedSignIns(entries, null, users, now)].map(entry => entry.name);
 assert.deepEqual(names([failed("Failed login try from Alice", "8.8.8.8"), failed("Échec de connexion de « al »", "8.8.8.8"),
   failed("Failed login try from aXb", "8.8.8.8"), failed("Failed login try from Alicia", "8.8.8.8")]), ["Alice", "Al", null, null]);
+// Every character that Jellyfin allows in a name, some of which mean something in a regular expression.
+for (const name of ["jean-paul", "o'neil", "a.b_c", "x@y+z", "two words", "Zoé"])
+  assert.deepEqual(plain(H.failedSignIns([failed(`Failed login try from ${name}`, "8.8.8.8")], null, [{Name: "Al"}, {Name: name}], now)).map(f => f.name), [name]);
 assert.equal(names([failed("Alice", "8.8.8.8", 1441), {...failed("Alice", "8.8.8.8"), Type: "Other"}]).length, 0);
 
 // Jellyfin's activity log leaves out unknown and disabled accounts: its server log has every refusal.

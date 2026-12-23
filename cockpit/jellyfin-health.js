@@ -58,7 +58,7 @@
     if (!entries && !denied) return null;
     const names = (users || []).map(user => String(user.Name || "")).filter(Boolean)
       .sort((a, b) => b.length - a.length)
-      .map(name => [name, new RegExp(`(?<![\\p{L}\\p{N}_])${name.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "iu")]);
+      .map(name => [name, new RegExp(`(?<![\\p{L}\\p{N}_])${name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "iu")]);
     const failure = (name, text, ip, stamp) => ({name: name || null, account: name ? `known ${name}` : `text ${text}`, ip, stamp});
     const refused = (denied || []).filter(entry => entry.stamp > now - period).map(entry => {
       const known = names.find(([name]) => name.toLowerCase() === entry.name.toLowerCase());

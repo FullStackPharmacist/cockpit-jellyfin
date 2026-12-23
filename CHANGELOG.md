@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 (2026-12-23)
+
+- **Fixed:** with a hyphen in any user name, the database, HTTP and sign-in checks stayed on "Checking…" and playback errors never appeared.
+- **Fixed:** someone who had not played anything in the last few minutes was shown without their device, address and Disconnect button.
+- **Fixed:** when Jellyfin stopped answering, the page still said "Connected". It now says so within a minute, and tries again every two minutes.
+- **Fixed:** conversions that worked were reported as failed after some harmless FFmpeg messages.
+- **Security:** a user name typed with line breaks could add made-up entries to the failed sign-ins and the database and HTTP errors. The page now recognises this in Jellyfin's default log format.
+
 ## 1.1.0 (2026-12-23)
 
 - **Failed sign-ins:** a new table with the addresses that failed to sign in during the past 24 hours and the accounts tried. It appears only when there are some.

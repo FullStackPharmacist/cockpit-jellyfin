@@ -128,8 +128,9 @@
       advice: "Turn on audio downmixing in Jellyfin's playback settings.",
       patterns: p("Unsupported channel layout", "Specified channel layout .* is not supported")}
   ];
-  // Only these end a job: a pattern elsewhere in a log that ends normally is no failure.
-  const FATAL = p("Conversion failed!", "^(\\[[^\\]]*\\] )?Error (opening|parsing|initializing|reinitializing|while opening|while filtering|while decoding|while processing)\\b",
+  // Only these end a job: a pattern elsewhere in a log that ends normally is no failure. FFmpeg carries on
+  // after "error while decoding MB", "Error parsing Opus packet header" or "Error opening memory font".
+  const FATAL = p("Conversion failed!", "^(\\[[^\\]]*\\] )?Error (opening (input|output)|parsing (global )?options|initializing|reinitializing|while opening|while filtering|while processing)\\b",
     "Could not open encoder before EOF");
   const FONTS = {key: "fonts", warning: true, title: "Some subtitle characters may not show",
     detail: "A font for these subtitles is missing.", advice: "Set a fallback font folder in Jellyfin's playback settings.",
@@ -172,10 +173,30 @@
 
   // The server log: one entry per message, with the lines that follow it (an exception).
   // The thread and the source (a dotted name) are there or not, depending on Jellyfin's logging settings.
-  const HEADER = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?) ?([+-]\d\d:?\d\d|Z)?\] \[([A-Z]{3})\] (?:\[\d*\] )?(?:([\w`+]+(?:\.[\w`+]+)+): )?(.*)$/;
+  const HEADER = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?) ?([+-]\d\d:?\d\d|Z)?\] \[([A-Z]{3})\] (?:\[\d*\] )?(?:([\w`+]+(?:\.[\w`+]+)+): )?(.*)$/s;
+  /* Jellyfin logs the name typed at sign-in with its line breaks, so what follows one can imitate any entry.
+   * By default it also puts names and addresses between quotes, and a typed quote as \": only Jellyfin can
+   * write the (IP: "…") that ends such an entry. Put its lines together again, up to that end. */
+  const TYPED = 'Authentication request for "', END = /\(IP: "[^"()\\]*"\)\.?$/, BARE_END = /\(IP: [^"()]*\)\.?$/;
+  function logLines(text) {
+    const lines = text.split(/\r?\n/), out = [];
+    let open = null;
+    for (const line of lines) {
+      if (open) {
+        open.push(line);
+        if (END.test(line)) { out.push(open.join(" ")); open = null; }
+        continue;
+      }
+      // Other logging settings leave the quotes out: nothing tells typed text apart, so keep every line.
+      if (line.includes(" has been denied") && BARE_END.test(line)) return lines;
+      if (line.includes(TYPED) && (HEADER.exec(line)?.[6] || "").startsWith(TYPED) && !END.test(line) && !/[^\\]" has succeeded\.$/.test(line)) open = [line];
+      else out.push(line);
+    }
+    return open ? lines : out;
+  }
   function entries(text) {
     const out = [];
-    for (const line of String(text || "").split(/\r?\n/)) {
+    for (const line of logLines(String(text || ""))) {
       const header = HEADER.exec(line);
       if (header) {
         const [, day, time, zone, level, source, message] = header;
@@ -193,7 +214,8 @@
   function denied(list) {
     const out = [];
     for (const entry of list) {
-      const refused = /^Authentication request (?:for (.*) |without username )has been denied\b.*\(IP: "?([^"()]*)"?\)\.?$/.exec(entry.message);
+      // The end first: searching a very long typed name for it would take seconds.
+      const refused = /\(IP: "?[^"()]*"?\)\.?$/.test(entry.message) && /^Authentication request (?:for (.*) |without username )has been denied\b.*\(IP: "?([^"()]*)"?\)\.?$/s.exec(entry.message);
       if (refused) out.push({stamp: entry.stamp, name: unquote(refused[1] || ""), address: refused[2]});
     }
     return out.slice(-5000);

@@ -43,8 +43,10 @@ assert 'superuser: "require"' in app and '...state.config.connection' in app
 assert '"X-Emby-Token"' not in app
 assert 'MediaBrowser Client="Cockpit", Device="Cockpit", DeviceId="cockpit-jellyfin", Version="1.0", Token="${state.config.api_key}"' in app
 assert 'headers: {Authorization: authorization}' in app
-assert 'getJSON("/System/Info")' in app
+assert 'getJSON("/System/Info", {}, {probe: true})' in app
 assert 'state.api.get(' in app
+# Cockpit sets no time limit: every request goes through the one place that does.
+assert runtime_app.count('http.get(') == 1 and runtime_app.count('http.request(') == 1 and runtime_app.count('ask(() => http.') == 2
 assert 'state.api.request({method: "DELETE", path: "/Devices", params: {id}, body: ""})' in app
 # The only two write operations, and the restart asks first.
 assert 'state.api.request({method: "POST", path: "/System/Restart", body: ""})' in app
@@ -78,7 +80,7 @@ assert '<section class="panel" id="signins-panel" aria-labelledby="signins-title
 # Logs come only through Jellyfin's API: no file on this machine is read for them.
 logs = (assets / 'jellyfin-logs.js').read_text()
 assert 'cockpit.' not in logs and 'fetch(' not in logs
-assert 'state.api.get("/System/Logs/Log", {name: file.name})' in app and 'getJSON("/System/Logs")' in app
+assert 'state.api.get("/System/Logs/Log", {name: file.name}, {limit: LOG_LIMIT})' in app and 'getJSON("/System/Logs")' in app
 assert 'Copyright (c) 2026 Jellyfin-Transcoding-Diag contributors' in logs and 'Permission is hereby granted' in logs
 assert '.library-lists{display:grid;grid-template-columns:repeat(auto-fit,' in css
 base_css = (assets / 'base.css').read_text()

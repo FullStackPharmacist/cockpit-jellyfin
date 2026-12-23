@@ -125,7 +125,13 @@ const cockpit = {
     return "GeoIP Country Edition: US, United States";
   },
   file: () => ({read: async () => "mock config", close() {}}),
-  http: () => api,
+  // Like Cockpit's own requests: they end when closed, and nothing else ends one that is never answered.
+  http: () => ({request: options => api.request(options), get: (...query) => {
+    if (!hanging) return api.get(...query);
+    let close;
+    asks.push(local(query[0]));
+    return Object.assign(new Promise((_, reject) => { close = problem => reject(Object.assign(Error(problem), {problem})); }), {close});
+  }}),
   transport: {host: "nas"},
   jump: (...target) => jumps.push(target)
 };
@@ -138,8 +144,17 @@ const window = {
     }, warnings: []})
   }
 };
-const sandbox = {document, window, cockpit, setInterval: () => 1, clearInterval() {},
-  setTimeout: action => setImmediate(action), Date, URL, console};
+// Short pauses end at once; the limits of requests wait until a test lets them run out.
+let hanging = false, clockAhead = 0;
+const asks = [], timers = new Map(), limits = new Set();
+const runOut = async () => { for (const limit of [...limits]) { limits.delete(limit); limit.action(); } await settle(); };
+class Clock extends Date {
+  constructor(...value) { if (value.length) super(...value); else super(Clock.now()); }
+  static now() { return Date.now() + clockAhead; }
+}
+const sandbox = {document, window, cockpit, setInterval: (action, delay) => { timers.set(delay / 1000, action); return 1; }, clearInterval() {},
+  setTimeout: (action, delay) => { if (delay < 30000) return setImmediate(action); const limit = {action}; limits.add(limit); return limit; },
+  clearTimeout: limit => limits.delete(limit), Date: Clock, URL, console};
 const assets = path.join(__dirname, "../cockpit");
 for (const filename of ["table-sort.js", "jellyfin-model.js", "jellyfin-health.js", "jellyfin-logs.js", "jellyfin-bans.js", "jellyfin.js"])
   vm.runInNewContext(fs.readFileSync(path.join(assets, filename), "utf8"), sandbox,
@@ -195,6 +210,14 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   buttons("users", "Disconnect")[0].click();
   await settle();
   assert.deepEqual(writes.splice(0), ["DELETE /Devices"]);
+
+  // Someone who browses keeps their device, address and button, whenever they last played something.
+  const watching = sessions;
+  sessions = ["0001-01-01T00:00:00.0000000Z", ago(60)].map((LastPlaybackCheckIn, i) => ({...sessions[1], UserId: ["alice", "dan"][i], Id: String(i), LastPlaybackCheckIn}));
+  await refresh();
+  for (const name of ["Alice", "Dan"]) { const row = order().split(" ").indexOf(name); assert.deepEqual([2, 3, 4].map(column => cell(row, column)), ["Web", "US|8.8.4.4", "Disconnect"], name); }
+  sessions = watching;
+  await refresh();
 
   // Playback errors: nothing converted yet, then failures read from Jellyfin's logs.
   assert.equal(text($("errors")), "Nothing was converted or repackaged in the past day.");
@@ -328,6 +351,40 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.doesNotMatch($("signins-count").textContent, /\b0 in 24 hours/, "not checked is not the same as none");
   down = false;
   await refresh();
+
+  // A server that hangs: said once the limit runs out, asked again only now and then, and noticed when it answers.
+  assert.equal(limits.size, 0, "an answered request leaves no limit behind");
+  assert.deepEqual([...timers.keys()], [15, 60, 300]);
+  hanging = true;
+  const tick = async seconds => { timers.get(seconds)(); await settle(); };
+  await tick(15);
+  assert.deepEqual(asks.splice(0), ["/Sessions"]);
+  assert.equal($("connection").textContent, "Connected", "not late yet");
+  await runOut();
+  assert.equal($("connection").textContent, "API unavailable");
+  assert.match(text($("playing")), /Jellyfin is not answering/);
+  assert.match(text($("health-issues")), /No check could be read/, "what was read before is not its current state");
+  assert.equal($("errors-summary").textContent, "Could not check");
+  for (const seconds of [15, 60, 300]) await tick(seconds);
+  await refresh();
+  assert.deepEqual(asks.splice(0), ["/Sessions"], "only the sessions, when asked by hand");
+  assert.equal($("refresh").disabled, true);
+  await runOut();
+  assert.equal($("refresh").disabled, false);
+  clockAhead = 121000;
+  await tick(15);
+  assert.deepEqual(asks.splice(0), ["/Sessions"], "and after two minutes");
+  await runOut();
+  hanging = false;
+  await tick(15);
+  assert.equal($("connection").textContent, "API unavailable");
+  clockAhead = 242000;
+  await tick(15);
+  assert.equal($("connection").textContent, "Connected");
+  await tick(60);
+  assert.match(text($("health-checks")), /Running normally.*Responding/);
+  assert.equal(limits.size, 0);
+  clockAhead = 0;
 
   // Without GeoIP, public addresses stay visible and a note says what to install.
   geoip = false;

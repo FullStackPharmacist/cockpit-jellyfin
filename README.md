@@ -30,6 +30,8 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 
 The database, HTTP, sign-in and playback checks read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
 
+If Jellyfin stops answering, the page says so within a minute, then tries again every two minutes. **Refresh** tries at once.
+
 **Failed sign-ins** lists the addresses that failed to sign in during the past 24 hours, with the accounts tried. It appears only when there are some. Names that match no account are shown as they were typed, marked "unknown". One may be a password entered in the wrong field, so check before sharing a screenshot.
 
 If you use fail2ban, name the jail that protects Jellyfin in the configuration: the table then adds that jail's current bans and when they end. It also says when another jail bans an address that failed to sign in to Jellyfin. The page never bans or unbans.
@@ -48,6 +50,7 @@ Limits:
 - Jellyfin keeps only the last play of each item, so "Recently played" isn't a full history.
 - Bans are read from fail2ban (0.11.1 or later) on the machine Cockpit manages, not from another proxy or firewall.
 - Countries are estimates, looked up on the server. No address is sent elsewhere.
+- Jellyfin logs what people type as a user name, line breaks included, so anyone who can reach the sign-in page can try to imitate other log entries. The page recognises this in Jellyfin's default log format, but not if you changed the format to leave out the quotes.
 
 ## Install
 

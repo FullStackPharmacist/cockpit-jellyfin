@@ -8,6 +8,8 @@
     serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [],
     health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
     addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
+    // When Jellyfin last left the sessions unanswered; 0 once it answers.
+    silent: 0,
     // null without a jail, or before the first read; then {failed} or {list, others, log}.
     bans: null,
     // listed: undefined while the first read runs, then whether the log list could be read.
@@ -17,6 +19,8 @@
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
   const ROWS = 5, TRACKS = 100, EPISODES = 100;
   const RESTART_TIMEOUT = 120000, RESTART_POLL = 3000;
+  // How long to wait for an answer, for a log (up to 20 MB), and before asking a silent server again.
+  const LIMIT = 30000, LOG_LIMIT = 120000, RETRY = 120000;
   const number = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString() : "—";
   function relativeTime(value) {
     const timestamp = M.epoch(value);
@@ -319,7 +323,7 @@
     let restarted = false;
     while (!restarted && Date.now() < deadline) {
       await pause(RESTART_POLL);
-      try { restarted = (await getJSON("/System/Info")).HasPendingRestart === false; } catch (_) { /* not back yet */ }
+      try { restarted = (await getJSON("/System/Info", {}, {probe: true})).HasPendingRestart === false; } catch (_) { /* not back yet */ }
     }
     state.restart = "idle";
     actionFeedback(restarted ? "Jellyfin restarted." :
@@ -355,7 +359,7 @@
       for (let i = 0; i < changed.length; i += READ_AT_ONCE) {
         await Promise.all(changed.slice(i, i + READ_AT_ONCE).map(async file => {
           try {
-            const text = await state.api.get("/System/Logs/Log", {name: file.name});
+            const text = await state.api.get("/System/Logs/Log", {name: file.name}, {limit: LOG_LIMIT});
             logs.cache.set(file.name, {size: file.size, modified: file.modified, data: jobs.has(file) ? L.ffmpeg(text) : L.server(text)});
           } catch (_) { logs.cache.delete(file.name); /* Tried again next time. */ }
         }));
@@ -495,14 +499,27 @@
     return element;
   }
   function apiError(error) {
+    if (error && error.problem === "timeout") return "Jellyfin is not answering. Check its service on the server.";
     if (error && error.status === 401) return "Jellyfin rejected the API key (HTTP 401).";
     if (error && error.status === 403) return "Jellyfin denied access (HTTP 403). Check the API key's permissions.";
     if (error && error.status === 404) return "A Jellyfin API endpoint is unavailable (HTTP 404). Check the server version.";
     return "Jellyfin API request failed. Check the server connection and journal or Cockpit diagnostics.";
   }
-  async function getJSON(path, params) {
+  /* A server that hangs accepts requests and never answers. Cockpit sets no time limit, and its bridge
+   * keeps a thread for each request left unanswered. So every request has a limit, and once a probe
+   * (the sessions) got no answer, nothing else is sent until a probe gets one. */
+  async function ask(send, {limit = LIMIT, probe = false} = {}) {
+    if (state.silent && !probe) throw Object.assign(Error("Jellyfin is not answering."), {problem: "timeout"});
+    let late = false;
+    const request = send(), timer = setTimeout(() => { late = true; request.close("timeout"); }, limit);
+    try { return await request; } finally {
+      clearTimeout(timer);
+      if (probe) state.silent = late ? Date.now() : 0;
+    }
+  }
+  async function getJSON(path, params, options) {
     // Read API calls never construct URLs containing credentials.
-    const result = await state.api.get(path, params || {});
+    const result = await state.api.get(path, params || {}, options);
     return JSON.parse(result);
   }
   async function locked(name, operation) {
@@ -568,9 +585,8 @@
   // One entry per device with a recent session, the newest session of each.
   function connectedDevices(user) {
     const cutoff = Date.now() - state.config.active_within_seconds * 1000, devices = new Map();
-    const seen = s => M.epoch(s.LastPlaybackCheckIn || s.LastActivityDate);
-    for (const s of state.sessions.filter(s => s && String(s.UserId) === String(user.Id) && s.IsActive !== false && seen(s) >= cutoff)
-      .sort((a, b) => seen(b) - seen(a))) {
+    for (const s of state.sessions.filter(s => s && String(s.UserId) === String(user.Id) && s.IsActive !== false && M.lastSeen(s) >= cutoff)
+      .sort((a, b) => M.lastSeen(b) - M.lastSeen(a))) {
       const key = deviceId(s) || `session ${s.Id}`;
       if (!devices.has(key)) devices.set(key, s);
     }
@@ -666,7 +682,7 @@
   async function refreshSessions() {
     await locked("sessions", async () => {
       try {
-        const sessions = await getJSON("/Sessions", {activeWithinSeconds: state.config.active_within_seconds});
+        const sessions = await getJSON("/Sessions", {activeWithinSeconds: state.config.active_within_seconds}, {probe: true});
         if (!Array.isArray(sessions)) throw Error("Invalid sessions payload");
         state.sessions = sessions; renderSessions(); setConnection("Connected", true);
       } catch (error) {
@@ -674,6 +690,8 @@
         setConnection("API unavailable", false);
         clearAndAppend($("playing"), [empty(apiError(error))]);
         renderUsers();
+        // What was read before the server hung must not pass for its current state.
+        if (state.silent) { void refreshHealth(); void refreshLogs(); }
       }
     });
     if (!state.geoipMissing) await resolveCountries();
@@ -779,8 +797,8 @@
       const http = cockpit.http({...state.config.connection, headers: {Authorization: authorization}});
       // Jellyfin's base URL, if it has one, comes before every path.
       const {base} = state.config;
-      state.api = {get: (path, params) => http.get(base + path, params),
-        request: options => http.request({...options, path: base + options.path})};
+      state.api = {get: (path, params, options) => ask(() => http.get(base + path, params), options),
+        request: options => ask(() => http.request({...options, path: base + options.path}))};
       $("source").textContent = `Jellyfin API at ${state.config.url}`;
       // Keep the key in memory only while the page is open.
       const securityNotices = [];
@@ -804,7 +822,7 @@
     const every = (seconds, ...tasks) => state.timers.push(setInterval(() => {
       if (!document.hidden) for (const task of tasks) void task();
     }, seconds * 1000));
-    every(15, refreshSessions);
+    every(15, () => { if (!state.silent || Date.now() - state.silent >= RETRY) return refreshSessions(); });
     every(60, refreshUsers, refreshHealth, refreshLogs, refreshBans);
     every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
   }

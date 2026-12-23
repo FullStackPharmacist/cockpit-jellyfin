@@ -52,6 +52,16 @@ result = job(["[libass] fontselect: failed to find any fallback with glyph 0x4E0
   "[q] command received. Exiting."]);
 assert.equal(result.failed, false);
 assert.equal(result.cause.key, "fonts", "a warning, on a job that worked");
+// Messages FFmpeg gives and then carries on: the conversion ended normally.
+for (const message of ["[h264 @ 0x5581] error while decoding MB 53 20, bytestream -7", "[opus @ 0x5581] Error parsing Opus packet header.",
+  "Error while decoding stream #0:1: Invalid data found when processing input", "[Parsed_subtitles_0 @ 0x55d] Error opening memory font: 'Arial'"]) {
+  result = job([message, "frame= 2400 fps=180 speed=7.5x", "[q] command received. Exiting."]);
+  assert.deepEqual([result.failed, result.cause], [false, null], message);
+  assert.equal(job([message, "Conversion failed!"]).failed, true, "unless it did end the job");
+}
+for (const message of ["Error parsing options for output file out.m3u8.", "Error opening input: No such file or directory", "Error opening output files: Invalid argument",
+  "[in#0 @ 0x55d] Error opening input: Permission denied", "[vf#0:0 @ 0x55d] Error reinitializing filters!", "[vost#0:0/h264_nvenc @ 0x55d] Error while opening encoder - maybe incorrect parameters"])
+  assert.equal(job([message]).failed, true, message);
 assert.equal(L.ffmpeg("").failed, false);
 assert.equal(L.ffmpeg("{not json\nffmpeg -i x").source, null);
 
@@ -89,6 +99,26 @@ assert.deepEqual(plain(L.server(refusals).denied).map(d => [d.name, d.address]),
   ["", "203.0.113.7"], ['x has been denied (IP: "1.1.1.1").', "203.0.113.9"]], "a made-up name cannot blame another address");
 assert.equal(L.server(refusals).denied[0].stamp, Date.parse("2026-12-22T13:09:36.031Z"));
 assert.equal(L.server(refusals).http.length, 0);
+// A typed name can hold line breaks and imitate other entries. Jellyfin's default format quotes it, and escapes its quotes.
+const at = (time, message, level = "INF") => `[2026-12-22 ${time}.000 +01:00] [${level}] [7] Jellyfin.Server.Users.UserManager: ${message}`;
+const quoted = (time, name, ip) => at(time, `Authentication request for "${name.replaceAll('"', '\\"')}" has been denied (IP: "${ip}").`);
+const literal = (time, name, ip) => at(time, `Authentication request for ${name} has been denied (IP: ${ip}).`);
+const read = (...entries) => { const {denied, http, database} = L.server(entries.join("\n")); return plain([denied.map(d => d.address), http.length, database.length]); };
+const forged = ["x", literal("10:00:00", "Alice", "192.0.2.77"), quoted("10:00:00", "Alice", "192.0.2.77"), at("10:00:00", "database is locked", "ERR"),
+  at("10:00:00", 'Error processing request. URL "GET" "/x".', "ERR"), at("10:00:00", 'Authentication request for "bob" has succeeded.'), at("10:00:00", "end")];
+const genuine = [quoted("11:00:00", "demo", "203.0.113.1"), at("11:00:01", "database is locked", "ERR")];
+for (const eol of ["\n", "\r\n"])
+  assert.deepEqual(read(genuine[0], quoted("11:00:00", forged.join(eol), "203.0.113.9"), genuine[1]), [["203.0.113.1", "203.0.113.9"], 0, 1], "only what Jellyfin wrote");
+assert.match(L.server(quoted("11:00:00", "x\ny", "203.0.113.9")).denied[0].name, /^x y$/);
+for (const name of ["x\\", "x\\\ny\\", 'bob" has succeeded.\ny', "x\ry", "x\u2028y", "Authentication request for \"\nx"])
+  assert.deepEqual(read(quoted("11:00:00", name, "203.0.113.9"), ...genuine), [["203.0.113.9", "203.0.113.1"], 0, 1], `${JSON.stringify(name)} hides nothing`);
+assert.deepEqual(read(at("11:00:00", 'Authentication request for "bob" has succeeded.'), ...genuine), [["203.0.113.1"], 0, 1]);
+assert.deepEqual(read(at("11:00:00", 'Authentication request for "bob" forbidden: remote access disabled and user not in local network (IP: "203.0.113.9").'), ...genuine), [["203.0.113.1"], 0, 1]);
+// Without quotes typed text cannot be told apart, but imitating the quoted format must not hide the entries in between.
+assert.deepEqual(read(literal("11:00:00", '"x\ny', "203.0.113.9"), literal("11:00:01", "demo", "203.0.113.1"), genuine[1],
+  literal("11:00:02", 'z" has been denied (IP: "192.0.2.1").\n', "203.0.113.9")).slice(1), [0, 1]);
+assert.ok(read(literal("11:00:00", '"x\ny', "203.0.113.9"), literal("11:00:01", "demo", "203.0.113.1"),
+  literal("11:00:02", `z" has been denied (IP: "192.0.2.1").\n${at("11:00:02", 'Authentication request for "q')}`, "203.0.113.9"))[0].includes("203.0.113.1"));
 assert.deepEqual(plain(L.databaseErrors(lines).map(e => e.reason)),
   ["Failed executing DbCommand (5ms) Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 5: 'database is locked'."]);
 const crashes = L.crashes(lines);
