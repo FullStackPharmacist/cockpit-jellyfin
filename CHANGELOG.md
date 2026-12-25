@@ -10,6 +10,7 @@
 - **Back on the tab,** whatever is out of date is refreshed at once.
 - **Keyboard:** the focus stays on the same button when the page refreshes.
 - **Faster** when there are tens of thousands of failed sign-ins.
+- **README:** how to install, update and uninstall by hand, without the script.
 
 ## 1.1.1 (2026-12-23)
 

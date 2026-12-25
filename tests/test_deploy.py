@@ -50,6 +50,26 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(list(self.package.parent.iterdir()), [], 'no staging directory is left')
         self.deploy('remove')
 
+    def test_the_readme_installs_the_same_by_hand(self):
+        lines = (ROOT / 'README.md').read_text().splitlines()
+        self.deploy('install')
+        hand = self.root / 'hand'
+        (hand / 'etc/cockpit').mkdir(parents=True)  # comes with Cockpit
+        commands = [line for line in lines if line.startswith('sudo install ')]
+        self.assertEqual(len(commands), 3)
+        for command in commands:
+            command = command.replace('sudo ', '').replace(' /usr/', f' {hand}/usr/').replace(' /etc/', f' {hand}/etc/')
+            subprocess.run(['sh', '-euc', command], cwd=ROOT, check=True)
+
+        def installed(root):
+            paths = [root / 'usr/local/share/cockpit', *(root / 'usr').rglob('jellyfin*'), *(root / 'usr/local/share/cockpit/jellyfin').iterdir(),
+                     root / 'etc/cockpit/cockpit-jellyfin.toml']
+            return {path.relative_to(root): (path.stat().st_mode & 0o777, path.is_file() and path.read_bytes()) for path in paths}
+        self.assertEqual(installed(hand), installed(self.root))
+        # Removing is only read here: a test must not run whatever "rm" the README says.
+        self.assertEqual([line for line in lines if line.startswith('sudo rm ')],
+                         ['sudo rm -r /usr/local/share/cockpit/jellyfin', 'sudo rm /etc/cockpit/cockpit-jellyfin.toml'])
+
     def test_foreign_directories_are_left_alone(self):
         self.package.mkdir(parents=True)
         (self.package / 'manifest.json').write_text('{"tools": {"other": {}}}')

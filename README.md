@@ -56,11 +56,38 @@ Limits:
 
 You need Cockpit 300 or later and a recent browser (Chrome or Edge 123, Firefox 120, Safari 17.5).
 
+The plugin is a folder of static files and one settings file. Nothing is compiled, and no service is added. Install it by hand, or with the script that does the same.
+
+### By hand
+
 ```sh
 git clone https://github.com/FullStackPharmacist/cockpit-jellyfin.git
 cd cockpit-jellyfin
-./deploy install
+
+# The page
+sudo install -d /usr/local/share/cockpit/jellyfin
+sudo install -m 644 cockpit/* /usr/local/share/cockpit/jellyfin/
+
+# Its settings, the first time only: this replaces an existing file
+sudo install -m 600 config.example.toml /etc/cockpit/cockpit-jellyfin.toml
 ```
+
+The settings file will hold your API key: the page refuses it unless it belongs to root with mode 600.
+
+To update, run `git pull`, then the two commands under "The page" again.
+
+### With the script
+
+[`deploy`](deploy) is a short shell script that automates these steps. It downloads nothing and changes only the page's folder and the settings file above, except that it renames a settings file from before 1.0. It asks for `sudo` itself, so read it before you run it.
+
+```sh
+./deploy install   # installs or updates the page, and keeps existing settings
+./deploy status    # says whether the installed page matches this folder
+```
+
+To update, run `git pull`, then `./deploy install`.
+
+### Settings
 
 Create an API key in Jellyfin's Dashboard, under API Keys, and add it to the configuration:
 
@@ -89,12 +116,21 @@ sudo apt install geoip-bin geoip-database   # old GeoIP database, shows the coun
 ./deploy test                               # runs the tests, needs Node.js and Python 3
 ```
 
-To update, run `git pull`, then `./deploy install`. Your configuration is kept. The [changelog](CHANGELOG.md) lists what changed in each release.
+The [changelog](CHANGELOG.md) lists what changed in each release.
 
 ## Uninstall
 
+By hand:
+
 ```sh
-./deploy remove
+sudo rm -r /usr/local/share/cockpit/jellyfin
+```
+
+Or with the script, which removes the same folder: `./deploy remove`.
+
+Either way, your settings are kept. To remove them too:
+
+```sh
 sudo rm /etc/cockpit/cockpit-jellyfin.toml
 ```
 
