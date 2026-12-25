@@ -52,7 +52,8 @@
         const [, kind, y, mo, d, h, mi, s, id] = job;
         const created = epoch(file.DateCreated) || new Date(+y, mo - 1, +d, +h, +mi, +s).getTime();
         ffmpeg.push({name, kind: KINDS[kind], size, created, modified: modified || created, id: id.toLowerCase()});
-      } else if (/\.(log|txt)$/i.test(name) && !/^FFmpeg\./i.test(name)) {
+      } else if (/\.(log|txt)$/i.test(name) && !/^(FFmpeg\.|upload_)/i.test(name)) {
+        // "upload_…" is an app's own log, sent by someone signed in: not the server's word.
         main.push({name, size, created: epoch(file.DateCreated), modified});
       }
     }
@@ -122,7 +123,7 @@
     {key: "network", title: "A network source could not be reached",
       detail: "The source is an address (a .strm file or a tuner) and the request failed.",
       advice: "Check that the source can be reached from this server.",
-      patterns: p("Server returned \\d{3}", "Connection timed out", "Connection refused", "Failed to resolve hostname")},
+      patterns: p("Server returned (\\d{3}|[45]XX)", "Connection timed out", "Connection refused", "Failed to resolve hostname")},
     {key: "audio-layout", title: "The audio's channel layout is not supported",
       detail: "The audio encoder cannot handle the channels of the source.",
       advice: "Turn on audio downmixing in Jellyfin's playback settings.",
@@ -205,10 +206,10 @@
     }
     return out;
   }
-  // What the page needs from a server log. understood: at least one line had a known form.
+  // What the page needs from a server log. understood: at least one line had a known form. empty: nothing to understand.
   function server(text) {
     const list = entries(text);
-    return {understood: list.length > 0, http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list), denied: denied(list)};
+    return {understood: list.length > 0, empty: !/\S/.test(String(text || "")), http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list), denied: denied(list)};
   }
   // Sign-ins Jellyfin refused. Its activity log leaves out those for unknown and disabled accounts.
   function denied(list) {

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.2 (2026-12-25)
+
+- **Configuration errors** say what is wrong and where: the line or setting to correct, wrong permissions, or a missing file.
+- **Fixed:** the reason why Jellyfin can't be read, such as a rejected API key, no longer disappears behind "No users returned". Everything is read again as soon as Jellyfin is back.
+- **Fixed:** the database, HTTP and sign-in checks could report no errors when the page didn't understand the latest server log.
+- **Fixed:** logs that apps upload to Jellyfin were read as if the server had written them.
+- **Fixed:** a conversion that failed because its network source answered with an error was "unrecognised".
+- **Back on the tab,** whatever is out of date is refreshed at once.
+- **Keyboard:** the focus stays on the same button when the page refreshes.
+- **Faster** when there are tens of thousands of failed sign-ins.
+
 ## 1.1.1 (2026-12-23)
 
 - **Fixed:** with a hyphen in any user name, the database, HTTP and sign-in checks stayed on "Checking…" and playback errors never appeared.

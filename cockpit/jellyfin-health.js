@@ -86,7 +86,9 @@
     const groups = new Map();
     for (const item of items) {
       const value = key(item);
-      if (value) groups.set(value, [...(groups.get(value) || []), item]);
+      if (!value) continue;
+      if (!groups.has(value)) groups.set(value, []);
+      groups.get(value).push(item);
     }
     return [...groups.values()];
   }
@@ -100,9 +102,10 @@
       own === ips.length ? (one ? "The address is banned." : "All are banned.") : own ? `${own} of them ${own === 1 ? "is" : "are"} banned.` : "",
       others.length ? `${one ? "Banned" : `${others.length} banned`} by another jail (${jails}).` : ""].filter(Boolean).join(" ")};
   }
+  // The time of the last of these failures.
+  const last = group => group.reduce((latest, failure) => Math.max(latest, failure.stamp), 0);
   function signInIssues(failures, {ago, place, banned, disabled}) {
     const issues = [], block = "If you don't recognise the address, block it in your firewall.", wait = "Nothing to do while the ban lasts.";
-    const last = group => Math.max(...group.map(failure => failure.stamp));
     for (const group of groupBy(failures, failure => failure.account)) {
       if (group.length < PER_ACCOUNT) continue;
       const name = group[0].name, from = [...new Set(group.map(failure => failure.ip).filter(Boolean))];
@@ -229,5 +232,5 @@
     issues.sort((a, b) => Boolean(a.restart) - Boolean(b.restart) || (rank[a.level] ?? 2) - (rank[b.level] ?? 2));
     return {checks, issues};
   }
-  root.JellyfinHealth = Object.freeze({address, network, country, lastAddresses, failedSignIns, review, sameId, count, PER_ACCOUNT});
+  root.JellyfinHealth = Object.freeze({address, network, country, lastAddresses, failedSignIns, review, last, sameId, count, PER_ACCOUNT});
 })(window);

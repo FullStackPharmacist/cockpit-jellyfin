@@ -62,7 +62,7 @@
     }
     // Known from the activity log alone, which has no exact name.
     if (unknown.size) names.push(H.count(unknown.size, "unknown account"));
-    return {count: failures.length, last: Math.max(...failures.map(failure => failure.stamp)), accounts: names.join(", ")};
+    return {count: failures.length, last: H.last(failures), accounts: names.join(", ")};
   }
   /* The rows of the table: one per address, the most recent first. recent: the failed sign-ins of the last day.
    * bans: null without a jail, or {list: the jail's bans, others: from otherJails, failures: everything
@@ -71,7 +71,10 @@
   function rows(recent, bans) {
     const group = failures => {
       const groups = new Map();
-      for (const failure of failures || []) groups.set(failure.ip, [...(groups.get(failure.ip) || []), failure]);
+      for (const failure of failures || []) {
+        if (!groups.has(failure.ip)) groups.set(failure.ip, []);
+        groups.get(failure.ip).push(failure);
+      }
       return groups;
     };
     const today = group(recent), all = group(bans && bans.failures), out = [], done = new Set();

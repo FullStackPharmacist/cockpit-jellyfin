@@ -58,4 +58,7 @@ assert.equal(typed(""), "no name (unknown)");
 assert.equal(typed("a\u202eb\u0007"), "ab (unknown)", "no invisible characters");
 assert.equal(typed("k".repeat(500)), `${"k".repeat(32)}… (unknown)`);
 assert.equal(B.rows([failure("203.0.113.7", "Bob", 1), {...failure("203.0.113.7", null, 2, "text demo"), typed: "demo"}], null)[0].tried.accounts, "Bob, demo (unknown)");
+// Someone who tries for days: grouped at once, however many there are.
+const flood = B.rows(Array.from({length: 150000}, (_, i) => ({name: null, typed: "admin", account: "text admin", ip: "8.8.8.8", stamp: 200000 - i})), null);
+assert.deepEqual([flood.length, flood[0].tried.count, flood[0].tried.last], [1, 150000, 200000]);
 console.log("Bans tests passed.");

@@ -11,9 +11,13 @@ function element(tag = "div") {
   const attributes = new Map();
   return {
     tagName: tag, children: [], textContent: "", hidden: false, disabled: false,
-    className: "", style: {}, classList: {contains: () => false},
+    className: "", style: {}, dataset: {}, classList: {contains: () => false},
     append(...nodes) { this.children.push(...nodes); },
-    replaceChildren(...nodes) { this.children = nodes; },
+    // As in a browser: an element that is removed loses the focus, and a disabled one cannot get it.
+    replaceChildren(...nodes) { if (this.contains(document.activeElement)) document.activeElement = null; this.children = nodes; },
+    contains(other) { return find(this, item => item === other).length > 0; },
+    querySelectorAll(name) { return find(this, item => item.tagName === name); },
+    focus() { if (!this.disabled) document.activeElement = this; },
     setAttribute(name, value) { attributes.set(name, String(value)); },
     getAttribute(name) { return attributes.get(name); },
     addEventListener(name, handler) { handlers.set(name, handler); },
@@ -28,8 +32,10 @@ const document = {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   },
-  addEventListener() {}
+  activeElement: null,
+  addEventListener(name, handler) { returning.push(handler); }
 };
+const returning = [];
 const $ = id => document.getElementById(id);
 const text = item => typeof item === "string" ? item : item.textContent + (item.children || []).map(text).join("|");
 const find = (item, match) => [item, ...(item.children || []).flatMap(child => find(child, match))].filter(match);
@@ -55,7 +61,7 @@ let sessions = [
     LastActivityDate: ago(0), NowPlayingItem: {Name: "Film"}},
   {UserId: "alice", Id: "2", DeviceId: "web", DeviceName: "Web", RemoteEndPoint: "8.8.4.4", IsActive: true, LastActivityDate: ago(1)}];
 let info = {ServerName: "Test", Version: "1", HasPendingRestart: false}, plugins = [{Name: "One", Status: "Active"}];
-let serviceState = "loaded", down = false;
+let serviceState = "loaded", down = false, refused = 0, mode = "0:0 600\n", configText = "mock config";
 const jumps = [];
 let jail, jailBans = "", otherBans = "[]", asked = [], activityDown = false;
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
@@ -73,6 +79,7 @@ const api = {
     const route = local(requested);
     requests.push({route, params});
     if (down) throw Error("connection refused");
+    if (refused) throw Object.assign(Error("refused"), {status: refused});
     switch (route) {
       case "/Users": return JSON.stringify(users);
       case "/Sessions": return JSON.stringify(sessions);
@@ -109,7 +116,7 @@ const api = {
 };
 const cockpit = {
   spawn: async (command, options = {}) => {
-    if (command[0] === "/usr/bin/stat") return "0:0 600";
+    if (command[0] === "/usr/bin/stat") { if (typeof mode !== "string") throw mode; return mode; }
     if (command[0] === "/usr/bin/systemctl") return `${serviceState}\n`;
     if (command[0] === "/usr/bin/date") return "+0000\n";
     if (command[0] === "/usr/bin/fail2ban-client") {
@@ -124,7 +131,7 @@ const cockpit = {
     if (!geoip) throw Object.assign(Error("not found"), {problem: "not-found"});
     return "GeoIP Country Edition: US, United States";
   },
-  file: () => ({read: async () => "mock config", close() {}}),
+  file: () => ({read: async () => configText, close() {}}),
   // Like Cockpit's own requests: they end when closed, and nothing else ends one that is never answered.
   http: () => ({request: options => api.request(options), get: (...query) => {
     if (!hanging) return api.get(...query);
@@ -167,6 +174,8 @@ const order = () => $("users").children.map(row => row.children[0].children[0].t
 const cell = (row, column) => text($("users").children[row].children[column]);
 const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
 
+// A test left waiting for something that never comes ends without an error: it fails unless it reaches its end.
+process.exitCode = 1;
 (async () => {
   await settle();
   assert.equal($("source").textContent, "Jellyfin API at http://127.0.0.1:8096/media");
@@ -207,6 +216,20 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.ok(spawned.every(command => command[0] === "/usr/bin/geoiplookup" && /^8\.8\./.test(command.at(-1))));
   assert.equal(spawned.length, 2, "each public address is looked up once, others never");
   assert.equal($("geoip-note").hidden, true);
+  // The page is redrawn all the time: the keyboard stays on its button, wherever it moves.
+  const focused = () => document.activeElement?.getAttribute("aria-label");
+  buttons("users", "Disconnect")[1].focus();
+  const chosen = focused(), before15 = document.activeElement;
+  assert.match(chosen, /^Disconnect .* \((TV|Web)\)$/);
+  sortBy("name");
+  await refresh();
+  assert.equal(focused(), chosen);
+  assert.notEqual(document.activeElement, before15, "drawn again");
+  assert.ok($("users").contains(document.activeElement));
+  sortBy("name");
+  document.activeElement = null;
+  await refresh();
+  assert.equal(document.activeElement, null, "and is never taken from elsewhere");
   buttons("users", "Disconnect")[0].click();
   await settle();
   assert.deepEqual(writes.splice(0), ["DELETE /Devices"]);
@@ -280,6 +303,18 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
     assert.match(http(), /Could not check/, why);
     assert.match(text($("health-checks")), /Log not checked/, why);
   }
+  // Yesterday's log says nothing about today's, when only that one can be understood.
+  logTexts["log_new.log"] = "08:51 something else";
+  const older = {...quiet, DateModified: ago(2000)}, newer = {...quiet, Name: "log_new.log"};
+  logFiles = [older, newer];
+  await refresh();
+  assert.match(http(), /Could not check/);
+  assert.match(text($("health-checks")), /Database\|.*Log not checked.*Sign-ins\|.*Log not checked/);
+  // An empty log has nothing to say, and an app's own log is not the server's.
+  logTexts["log_empty.log"] = "";
+  logFiles = [older, {...newer, Name: "log_empty.log"}, {...newer, Name: "upload_App_1_20261222_0.log"}];
+  await refresh();
+  assert.match(http(), /None/);
   logFiles = [quiet, {...jobs[0], Name: jobs[0].Name.replace("aaaa1111", "eeee5555")}];
   await refresh();
   assert.match(http(), /None/);
@@ -352,11 +387,48 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   down = false;
   await refresh();
 
+  // Why nothing can be read stays visible, whatever is drawn next, and all is read again once it works.
+  const tick = async seconds => { timers.get(seconds)(); await settle(); };
+  refused = 401;
+  await tick(15);
+  for (const id of ["users", "playing"]) assert.equal(text($(id)).replace(/\|/g, ""), "Jellyfin rejected the API key (HTTP 401).", id);
+  for (const id of ["users-count", "playing-count"]) assert.equal($(id).textContent, "Could not check", id);
+  assert.match(text($("health-issues")), /No check could be read/);
+  $("users-sort-name").click();
+  assert.match(text($("users")), /rejected the API key/);
+  refused = 0;
+  await tick(15);
+  assert.equal(order().split(" ").length, users.length);
+  assert.equal($("users-count").textContent, `${users.length} registered accounts`);
+  assert.equal($("playing-count").textContent, "1 active stream");
+  assert.match(text($("health-checks")), /Running normally.*Responding/, "without waiting for its turn");
+  const write = api.request;
+  api.request = async options => { await write(options); down = true; return ""; };
+  buttons("users", "Disconnect")[0].click();
+  await settle();
+  assert.match(text($("playing")), /API request failed/, "not \"No active playback\"");
+  api.request = write; down = false; writes.length = 0;
+  await tick(15);
+
+  // Back on a tab that was hidden: what missed its turn is read at once, and only that.
+  const comeBack = async () => { requests.length = 0; for (const handler of returning) handler(); await settle(); return new Set(requests.map(r => r.route)); };
+  document.hidden = true;
+  clockAhead = 61000;
+  await tick(60);
+  assert.equal((await comeBack()).size, 0, "nothing while hidden");
+  document.hidden = false;
+  let routes = await comeBack();
+  assert.ok(routes.has("/Sessions") && routes.has("/System/Info") && routes.has("/System/Logs") && !routes.has("/Items/Counts"));
+  assert.deepEqual([...await comeBack()], ["/Sessions"], "the rest was just read");
+  clockAhead = 400000;
+  routes = await comeBack();
+  assert.ok(routes.has("/System/Info") && routes.has("/Items/Counts"));
+  clockAhead = 0;
+
   // A server that hangs: said once the limit runs out, asked again only now and then, and noticed when it answers.
   assert.equal(limits.size, 0, "an answered request leaves no limit behind");
   assert.deepEqual([...timers.keys()], [15, 60, 300]);
   hanging = true;
-  const tick = async seconds => { timers.get(seconds)(); await settle(); };
   await tick(15);
   assert.deepEqual(asks.splice(0), ["/Sessions"]);
   assert.equal($("connection").textContent, "Connected", "not late yet");
@@ -365,8 +437,11 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   assert.match(text($("playing")), /Jellyfin is not answering/);
   assert.match(text($("health-issues")), /No check could be read/, "what was read before is not its current state");
   assert.equal($("errors-summary").textContent, "Could not check");
+  assert.match(text($("users")), /Jellyfin is not answering/);
   for (const seconds of [15, 60, 300]) await tick(seconds);
-  await refresh();
+  // Not awaited: it ends with the limit.
+  void $("refresh").click();
+  await settle();
   assert.deepEqual(asks.splice(0), ["/Sessions"], "only the sessions, when asked by hand");
   assert.equal($("refresh").disabled, true);
   await runOut();
@@ -486,12 +561,37 @@ const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
   jailBans = "";
   await refresh();
   assert.equal($("signins-panel").hidden, true, "the bans ended");
-  assert.deepEqual(writes, ["POST /System/Restart"], "bans write nothing");
+  assert.deepEqual(writes, [], "bans write nothing");
 
   // No such service on this machine: no link to it. Load the page again to check.
   serviceState = "not-found";
   $("service").hidden = true;
   await load();
   assert.equal($("service").hidden, true);
+
+  // A configuration that cannot be used: what is wrong and where, never what the file contains.
+  const config = {window: {}, URL};
+  vm.runInNewContext(fs.readFileSync(path.join(assets, "jellyfin-config.js"), "utf8"), config);
+  window.JellyfinConfig = config.window.JellyfinConfig;
+  const toml = '/etc/cockpit/cockpit-jellyfin.toml', key = "ABCDEFGHIJKLMNOPQRSTUVWX", good = "0:0 600\n";
+  const valid = `[server]\nurl = "http://127.0.0.1:8096/media"\n[authentication]\napi_key = "${key}"\n`;
+  for (const [stat, content, expected] of [
+    ["0:0 644\n", valid, `${toml} holds the API key and must belong to root:root with mode 0600.`],
+    [Object.assign(Error("stat: no such file"), {problem: null, exit_status: 1}), valid, `${toml} does not exist. The README says how to create it.`],
+    [good, null, `${toml} does not exist. The README says how to create it.`],
+    [Object.assign(Error("denied"), {problem: "access-denied"}), valid, "Administrator access is required to read the Jellyfin configuration."],
+    [Object.assign(Error("gone"), {problem: "terminated"}), valid, `Cannot read ${toml} (terminated).`],
+    [good, valid.replace(`"${key}"`, key), `Check ${toml}: Unsupported TOML value at line 4.`],
+    [good, valid.replace(`${key}"`, key), `Check ${toml}: Invalid quoted TOML value at line 4.`],
+    [good, valid.replace("http:", "ftp:"), /^Check .*: Jellyfin URL must be an HTTP\(S\) server address/],
+    [good, valid.replace(key, "short"), `Configure a valid Jellyfin API key in ${toml}.`],
+    [good, valid.replace("[auth", "allow_untrusted_certificates = 1\n[auth"), `Check ${toml}: Invalid server.allow_untrusted_certificates; expected true or false.`],
+    [good, valid, ""]]) {
+    mode = stat; configText = content;
+    await load();
+    if (typeof expected === "string") assert.equal($("notice").textContent, expected); else assert.match($("notice").textContent, expected);
+    assert.doesNotMatch($("notice").textContent, new RegExp(key));
+  }
   console.log("Page tests passed: library, users, health, restart and bans.");
-})().catch(error => { console.error(error); process.exitCode = 1; });
+  process.exitCode = 0;
+})().catch(error => { console.error(error); });

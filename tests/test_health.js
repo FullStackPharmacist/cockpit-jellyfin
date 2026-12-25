@@ -63,6 +63,11 @@ assert.equal(H.failedSignIns(null, null, users, now), null, "neither could be re
 assert.equal(both([], [refused("x", "8.8.8.8", 1441)]).length, 0);
 assert.equal(both([], [refused("x", "8.8.8.8", 1441)], 2 * 86400000).length, 1);
 
+// Someone who tries for days: grouped at once, however many there are.
+const flood = H.failedSignIns(null, Array.from({length: 150000}, (_, i) => ({name: "admin", address: "8.8.8.8", stamp: now - i})), users, now);
+assert.deepEqual(plain(H.review({failures: flood}, {ago: stamp => String(now - stamp), place: ip => ip})).issues.map(issue => [issue.title, issue.detail]),
+  [["150000 failed sign-ins for an account that does not exist", "All from 8.8.8.8, the last one 0."]]);
+
 const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 const show = {ago: stamp => `${Math.round((now - stamp) / 60000)}m ago`, place: ip => `${ip} (X)`, streams: 2};
 const well = {info: {HasPendingRestart: false}, tasks: [{Name: "New"}, {LastExecutionResult: {Status: "Completed"}}],

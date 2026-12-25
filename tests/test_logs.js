@@ -13,6 +13,7 @@ const listed = L.files([
   {Name: "FFmpeg.Transcode-2026-11-21_09-06-26__2f4e6aba.log", Size: 9000, DateModified: "2026-11-21T08:06:40Z"},
   {Name: "FFmpeg.DirectStream-2026-12-01_10-00-00_ABCDEF_12345678.log", Size: 1},
   {Name: "jellyfin20261219.log", Size: 180000, DateModified: "2026-12-19T22:58:00Z"}, {Name: "log_20261219.txt", Size: 1},
+  {Name: "upload_Jellyfin Web_12.4.0_20261219120000_0123456789abcdef0123456789abcdef.log", Size: 1},
   {Name: "../escape.log"}, {Name: "notes.md"}, null]);
 assert.deepEqual(plain(listed.ffmpeg.map(job => [job.kind, job.id, job.size])),
   [["Repackaging", "3d5b00b4e428e22f74043a0c7174fa6a", 62000], ["Conversion", "", 9000], ["Audio conversion", "abcdef", 1]]);
@@ -64,6 +65,9 @@ for (const message of ["Error parsing options for output file out.m3u8.", "Error
   assert.equal(job([message]).failed, true, message);
 assert.equal(L.ffmpeg("").failed, false);
 assert.equal(L.ffmpeg("{not json\nffmpeg -i x").source, null);
+
+for (const code of ["404 Not Found", "4XX Client Error, but not one of 40{0,1,3,4}", "5XX Server Error reply"])
+  assert.equal(job([`Error opening input: Server returned ${code}`]).cause.key, "network", code);
 
 // The server log: request and database errors, and FFmpeg's exit codes.
 const server = [
@@ -130,7 +134,7 @@ assert.match(server.replace(/^(\[[^\]]*\] \[[A-Z]{3}\]) \[\d+\] [\w.]+: /gm, "$1
 assert.deepEqual(plain(bare), plain(L.server(server)));
 assert.equal(bare.understood, true);
 assert.equal(L.server("[2026-12-22 14:09:36.031 +01:00] [INF] Watching directory \"/media\"").understood, true);
-assert.equal(L.server("08:51:00 ERROR something else").understood, false);
+assert.deepEqual(["08:51:00 ERROR something else", "", "\n \n"].map(log => [L.server(log).understood, L.server(log).empty]), [[false, false], [false, true], [false, true]]);
 
 // A crash belongs to the one job whose log ended then.
 const done = {failed: false, cause: null, line: "", hw: null, source: null};

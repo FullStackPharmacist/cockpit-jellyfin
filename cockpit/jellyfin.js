@@ -5,7 +5,9 @@
   const $ = id => document.getElementById(id);
   const state = {config: null, api: null, users: [], sessions: [], perUser: Object.create(null),
     added: [], addedError: "", selectedUser: "", userFailures: 0,
-    serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [],
+    // Why the last read failed, shown until one works.
+    usersError: "", sessionsError: "",
+    serverInfo: null, refreshedAt: null, busy: new Set(), pendingDevices: new Set(), timers: [], overdue: [],
     health: null, checkedAt: null, highlighted: null, restart: "idle", streams: 0,
     addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
     // When Jellyfin last left the sessions unanswered; 0 once it answers.
@@ -18,6 +20,7 @@
   // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
   const ROWS = 5, TRACKS = 100, EPISODES = 100;
+  const CONFIG = "/etc/cockpit/cockpit-jellyfin.toml";
   const RESTART_TIMEOUT = 120000, RESTART_POLL = 3000;
   // How long to wait for an answer, for a log (up to 20 MB), and before asking a silent server again.
   const LIMIT = 30000, LOG_LIMIT = 120000, RETRY = 120000;
@@ -38,8 +41,11 @@
     if (value !== undefined && value !== null) n.textContent = String(value);
     return n;
   }
+  // Replace the content, and keep the keyboard on the same button: the one with the same key.
   function clearAndAppend(target, nodes) {
+    const active = document.activeElement, key = active && target.contains(active) ? active.dataset.key : "";
     target.replaceChildren(...nodes);
+    if (key) [...target.querySelectorAll("button")].find(button => button.dataset.key === key)?.focus({preventScroll: true});
   }
   function empty(message) { return node("p", "muted", message); }
   function setNotice(message) { $("notice").hidden = !message; $("notice").textContent = message || ""; }
@@ -61,6 +67,7 @@
     const button = node("button", "disconnect-button", "Disconnect");
     const label = `${session.UserName || "User"} (${session.DeviceName || session.Client || "device"})`;
     button.type = "button";
+    button.dataset.key = `${id} ${label}`;
     button.setAttribute("aria-label", `Disconnect ${label}`);
     button.disabled = state.pendingDevices.has(id);
     button.addEventListener("click", () => { void disconnectDevice(id, label); });
@@ -248,6 +255,7 @@
       box.append(node("span", "", check.label), value);
       if (active) {
         box.type = "button";
+        box.dataset.key = check.key;
         box.setAttribute("aria-pressed", String(state.highlighted === check.key));
         box.addEventListener("click", () => {
           state.highlighted = state.highlighted === check.key ? null : check.key;
@@ -283,6 +291,7 @@
     const button = (label, css, action) => {
       const control = node("button", css, label);
       control.type = "button";
+      control.dataset.key = label;
       control.addEventListener("click", action);
       return control;
     };
@@ -366,8 +375,10 @@
       }
       // "No errors" needs proof: every log of the last day was read, and the page knows their format.
       const parts = list.main.map(file => logs.cache.get(file.name)?.data).filter(Boolean);
-      const mainRead = parts.some(part => part.understood) &&
-        list.main.every(file => file.modified < now - L.DAY || logs.cache.has(file.name));
+      const mainRead = parts.some(part => part.understood) && list.main.every(file => {
+        const data = logs.cache.get(file.name)?.data;
+        return file.modified < now - L.DAY || Boolean(data && (data.understood || data.empty));
+      });
       const lastDay = items => items.filter(item => item.stamp >= now - L.DAY);
       logs.http = mainRead ? lastDay(parts.flatMap(part => part.http)) : null;
       logs.database = mainRead ? lastDay(parts.flatMap(part => part.database)) : null;
@@ -528,6 +539,12 @@
     try { await operation(); } finally { state.busy.delete(name); }
   }
   function renderSessions() {
+    if (state.sessionsError) {
+      $("playing-count").textContent = "Could not check";
+      clearAndAppend($("playing"), [empty(state.sessionsError)]);
+      renderUsers();
+      return;
+    }
     const entries = M.nowPlaying(state.sessions, state.config.active_within_seconds);
     $("playing-count").textContent = `${entries.length} active stream${entries.length === 1 ? "" : "s"}`;
     const cards = entries.map(entry => {
@@ -598,6 +615,11 @@
       failed > 0 && node("span", `tag${failed >= H.PER_ACCOUNT ? " bad" : ""}`, H.count(failed, "failed sign-in"))].filter(Boolean);
   }
   function renderUsers() {
+    if (state.usersError) {
+      $("users-count").textContent = "Could not check";
+      clearAndAppend($("users"), [messageRow(state.usersError)]);
+      return;
+    }
     const rows = [];
     const ordered = userSort.sort([...state.users].sort((a, b) =>
       String(a.Name || "").localeCompare(String(b.Name || ""))));
@@ -681,17 +703,19 @@
   }
   async function refreshSessions() {
     await locked("sessions", async () => {
+      const failed = Boolean(state.sessionsError);
       try {
         const sessions = await getJSON("/Sessions", {activeWithinSeconds: state.config.active_within_seconds}, {probe: true});
         if (!Array.isArray(sessions)) throw Error("Invalid sessions payload");
-        state.sessions = sessions; renderSessions(); setConnection("Connected", true);
+        state.sessions = sessions; state.sessionsError = "";
+        renderSessions(); setConnection("Connected", true);
+        // Jellyfin is back: read the rest now, not at its next turn. A restart does it by itself.
+        if (failed && state.restart !== "waiting") void refreshAll();
       } catch (error) {
-        state.sessions = [];
-        setConnection("API unavailable", false);
-        clearAndAppend($("playing"), [empty(apiError(error))]);
-        renderUsers();
-        // What was read before the server hung must not pass for its current state.
-        if (state.silent) { void refreshHealth(); void refreshLogs(); }
+        state.sessions = []; state.sessionsError = apiError(error);
+        renderSessions(); setConnection("API unavailable", false);
+        // What was read before must not pass for the current state.
+        if (!failed && state.restart !== "waiting") { void refreshUsers(); void refreshHealth(); void refreshLogs(); }
       }
     });
     if (!state.geoipMissing) await resolveCountries();
@@ -701,9 +725,9 @@
       try {
         const users = await getJSON("/Users");
         if (!Array.isArray(users)) throw Error("Invalid users payload");
-        state.users = users.filter(u => u && typeof u.Id === "string");
+        state.users = users.filter(u => u && typeof u.Id === "string"); state.usersError = "";
         renderUsers(); renderLibrary();
-      } catch (error) { clearAndAppend($("users"), [messageRow(apiError(error))]); }
+      } catch (error) { state.usersError = apiError(error); renderUsers(); }
     });
   }
   async function refreshCounts() {
@@ -780,14 +804,21 @@
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
       // stat reports symlink metadata (no -L), so links also fail this check.
-      const permissions = await cockpit.spawn(["/usr/bin/stat", "-c", "%u:%g %a",
-        "/etc/cockpit/cockpit-jellyfin.toml"], {superuser: "require", err: "message"});
-      if (permissions.trim() !== "0:0 600") throw Error("Unsafe configuration ownership or permissions (expected root:root 0600).");
+      const missing = `${CONFIG} does not exist. The README says how to create it.`;
+      let permissions;
+      try {
+        permissions = await cockpit.spawn(["/usr/bin/stat", "-c", "%u:%g %a", CONFIG], {superuser: "require", err: "message"});
+      } catch (error) {
+        // Without a problem of Cockpit's own, stat ran as root and failed: there is no such file.
+        throw error && error.problem ? error : Error(missing);
+      }
+      if (permissions.trim() !== "0:0 600")
+        throw Error(`${CONFIG} holds the API key and must belong to root:root with mode 0600.`);
       // The admin's root-only key is never stored in static assets or localStorage.
-      const file = cockpit.file("/etc/cockpit/cockpit-jellyfin.toml", {superuser: "require"});
+      const file = cockpit.file(CONFIG, {superuser: "require"});
       let content;
       try { content = await file.read(); } finally { file.close(); }
-      if (content === null) throw Error("Missing /etc/cockpit/cockpit-jellyfin.toml.");
+      if (content === null) throw Error(missing);
       const parsed = window.JellyfinConfig.settings(window.JellyfinConfig.parseToml(content));
       state.config = M.validateConfig(parsed.settings);
       // The URL and both security exceptions are validated before any key is sent.
@@ -810,18 +841,25 @@
       setNotice([...parsed.warnings, ...securityNotices].join(" "));
     } catch (error) {
       setConnection("Configuration required", false);
-      const reason = String(error && error.message || "");
-      const message = error && /access-denied|permission/i.test(String(error.problem || reason))
-        ? "Administrator access is required to read the Jellyfin configuration."
-        : (/^(?:Invalid Jellyfin URL|Jellyfin URL must|Remote HTTP requires|Invalid server\.)/.test(reason)
-          ? reason : (/config|api key|active_within|recent_limit|missing|json/i.test(reason)
-            ? "Check /etc/cockpit/cockpit-jellyfin.toml and its API key (root-only file)." : "Cannot load Jellyfin configuration."));
-      setNotice(message); return;
+      // Cockpit's errors have a problem. The others are this page's own: they say what to correct,
+      // with a line number or a setting's name, and never repeat what the file contains.
+      const problem = error && error.problem, reason = String(error && error.message || "Unknown error.");
+      setNotice(problem ? /access-denied|authentication|authorized/.test(problem)
+        ? "Administrator access is required to read the Jellyfin configuration." : `Cannot read ${CONFIG} (${problem}).`
+        : reason.includes(CONFIG) ? reason : `Check ${CONFIG}: ${reason}`);
+      return;
     }
     await refreshAll();
-    const every = (seconds, ...tasks) => state.timers.push(setInterval(() => {
-      if (!document.hidden) for (const task of tasks) void task();
-    }, seconds * 1000));
+    const every = (seconds, ...tasks) => {
+      let last = Date.now();
+      const run = () => {
+        if (document.hidden) return;
+        last = Date.now();
+        for (const task of tasks) void task();
+      };
+      state.timers.push(setInterval(run, seconds * 1000));
+      state.overdue.push(() => { if (Date.now() - last >= seconds * 1000) run(); });
+    };
     every(15, () => { if (!state.silent || Date.now() - state.silent >= RETRY) return refreshSessions(); });
     every(60, refreshUsers, refreshHealth, refreshLogs, refreshBans);
     every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
@@ -842,7 +880,12 @@
       $("refresh").textContent = "Refresh";
     }
   });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.api) void refreshSessions(); });
+  // Back on the tab: the sessions, and whatever missed its turn meanwhile.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !state.api) return;
+    void refreshSessions();
+    for (const run of state.overdue) run();
+  });
   window.addEventListener("pagehide", () => { for (const timer of state.timers) clearInterval(timer); });
   userSort.init();
   void initialLoad();

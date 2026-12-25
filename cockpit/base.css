@@ -24,7 +24,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin:0 0 16px}
 .panel h2{margin:0;font-size:17px}
 @media(max-width:700px){.panel{padding:12px}}
-/* Panel headings, compact KPI rows and segmented controls. */
+/* Panel headings and compact KPI rows. */
 .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
 .stat-card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:16px}.stat-card span,.stat-card small{display:block;color:var(--muted)}.stat-card strong{display:block;font-size:26px;margin:3px 0}
 /* Inset KPI row: 82px minimum at desktop, grow for wrapped content.
@@ -40,9 +40,6 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .stat-card.metric-row{grid-template-columns:1fr;grid-template-rows:minmax(66px,auto);grid-auto-rows:minmax(91px,auto)}
   .metric-cell+.metric-cell{border-left:0;border-top:1px solid var(--border);padding:12px 0 0;margin:12px 0 0}
 }
-.scope-control{display:flex;align-items:center;gap:3px;padding:3px;border:1px solid var(--border);border-radius:9px;background:var(--surface2);flex-shrink:0}
-.scope-control button{font-size:12px;padding:6px 12px;border:0;background:transparent;border-radius:6px}
-.scope-control button[aria-pressed="true"]{background:var(--accent);color:var(--surface);font-weight:650}
 .table-wrap{max-width:100%;overflow-x:auto}
 table{width:100%;border-collapse:collapse}
 th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--border);vertical-align:middle}
@@ -67,4 +64,3 @@ footer{font-size:12px;margin:3px 0 0;text-align:center;padding-top:16px}
 .connection-status.offline{color:var(--error)}
 .progress{height:7px;background:var(--surface2);border-radius:100px;overflow:hidden}
 .progress>span{display:block;height:100%;background:var(--accent);border-radius:100px}
-@media(max-width:610px){.scope-control button{padding:6px 8px}}

@@ -84,7 +84,6 @@ assert 'state.api.get("/System/Logs/Log", {name: file.name}, {limit: LOG_LIMIT})
 assert 'Copyright (c) 2026 Jellyfin-Transcoding-Diag contributors' in logs and 'Permission is hereby granted' in logs
 assert '.library-lists{display:grid;grid-template-columns:repeat(auto-fit,' in css
 base_css = (assets / 'base.css').read_text()
-assert '.scope-control button{font-size:12px;padding:6px 12px;border:0;background:transparent;border-radius:6px}' in base_css
 assert '.metric-row .metric-cell>span{font-size:12px;' in base_css
 assert '.metric-row .metric-cell>strong{font-size:20px;' in base_css
 assert 'td{font-size:13px}' in base_css
