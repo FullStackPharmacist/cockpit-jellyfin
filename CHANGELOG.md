@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-31)
 
-- **Warning in Cockpit's menu:** a red mark next to Jellyfin when something needs your attention, also on the Overview page from Cockpit 375. Until you open the Jellyfin page, it only tells whether Jellyfin answers, and the API key is not read.
+- **Warning in Cockpit's menu:** a red mark next to Jellyfin when something needs your attention, also on the Overview page from Cockpit 375. Until you open the Jellyfin page, it only tells whether Jellyfin answers, and the API key is not read. After updating, log out of Cockpit and back in.
 - **Libraries:** a new check for library folders that the last scan found empty or unreachable, such as a disk that isn't mounted.
 - **Conversions too slow to keep up** are listed under Playback errors, with how far each one fell behind.
 - **Sign-ins:** the page says when someone signed in after several failed attempts, and whether they had used that address before.

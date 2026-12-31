@@ -143,6 +143,6 @@ Then delete the API key in Jellyfin.
 
 The causes of failed conversions are adapted from [Jellyfin-Transcoding-Diag](https://github.com/phillipstr/Jellyfin-Transcoding-Diag), under the MIT licence kept in `cockpit/jellyfin-logs.js`.
 
-Written with AI assistance. Tested with Jellyfin 12.4.x and Cockpit 374 on one Debian 13 system so far; reports from other systems are welcome.
+Written with AI assistance. Tested with Jellyfin 12.4.x and Cockpit 374 and 375 on one Debian 13 system so far; reports from other systems are welcome.
 
 Licensed under [GPL-3.0-or-later](LICENSE).
