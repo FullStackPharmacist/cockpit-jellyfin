@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Warning in Cockpit's menu:** a red mark next to Jellyfin when something needs your attention, also on the Overview page from Cockpit 375. Until you open the Jellyfin page, it only tells whether Jellyfin answers, and the API key is not read.
+- **Libraries:** a new check for library folders that the last scan found empty or unreachable, such as a disk that isn't mounted.
+- **Conversions too slow to keep up** are listed under Playback errors, with how far each one fell behind.
+- **Sign-ins:** the page says when someone signed in after several failed attempts, and whether they had used that address before.
+- **Fixed:** the page kept asking Jellyfin every 15 seconds after you went to another page of Cockpit. It now checks every ten minutes, for the warning in the menu, and catches up when you come back.
+- **Fixed:** after a configuration error, correcting the file was not enough: the whole page had to be reloaded. **Refresh** now reads the file again, also when Jellyfin rejected the API key or could not be reached.
+- **Fixed:** the page didn't notice when administrator access was turned on or off in Cockpit. It now reloads by itself.
+- **Live playback:** "Output frame rate" is now "Conversion speed". It was never the video's frame rate, but how many images Jellyfin converts per second.
+
 ## 1.1.2 (2026-12-25)
 
 - **Configuration errors** say what is wrong and where: the line or setting to correct, wrong permissions, or a missing file.

@@ -26,6 +26,7 @@ function element(tag = "div") {
   };
 }
 const document = {
+  // The browser's tab: leaving the page for another of Cockpit's changes only cockpit.hidden.
   hidden: false,
   createElement: tag => element(tag),
   getElementById(id) {
@@ -33,9 +34,9 @@ const document = {
     return elements.get(id);
   },
   activeElement: null,
-  addEventListener(name, handler) { returning.push(handler); }
+  addEventListener() {}
 };
-const returning = [];
+const returning = [], permissions = [], keys = [];
 const $ = id => document.getElementById(id);
 const text = item => typeof item === "string" ? item : item.textContent + (item.children || []).map(text).join("|");
 const find = (item, match) => [item, ...(item.children || []).flatMap(child => find(child, match))].filter(match);
@@ -66,6 +67,15 @@ const jumps = [];
 let jail, jailBans = "", otherBans = "[]", asked = [], activityDown = false;
 let failures = [], infoFailures = 0, geoip = true, restartError = null;
 const requests = [], writes = [], spawned = [];
+// Libraries, the last scan of them, and how much each lists; and who signed in.
+let libraries = [], held = 0, successes = [], startedLog = [{Type: "SessionStarted", UserId: "bob", ShortOverview: "IP address: 8.8.8.8", Date: ago(300)}];
+const scanTask = (minutes, Status = "Completed") => [{Name: "Scan", Key: "RefreshLibrary", LastExecutionResult: {Status, StartTimeUtc: ago(minutes), EndTimeUtc: ago(minutes - 1)}}];
+let tasks = scanTask(180);
+// What the page tells Cockpit's menu and Overview; what it asks without the key, and the lines of the settings it gets then.
+const notices = [], keyless = [], handed = [];
+// Answers held back until a test lets them go: "bans", "started" and so on.
+const gates = new Map(), hold = name => { let release; gates.set(name, new Promise(resolve => { release = () => { gates.delete(name); resolve(); }; })); return release; };
+let outside = async () => "Healthy", hiddenAtLogin = false, filesRead = 0;
 // Jellyfin's logs, as its API lists and serves them.
 const quiet = {Name: "log_quiet.log", Size: 50, DateCreated: ago(600), DateModified: ago(1)};
 let logFiles = [quiet], healthAnswer = "Healthy";
@@ -89,17 +99,19 @@ const api = {
       case "/Items":
         if (params.ids) return JSON.stringify({Items: params.ids.split(",").filter(id => id === "aaaa1111")
           .map(Id => ({Id, Type: "Episode", Name: "Fog Signal", SeriesName: "Harbour Lights", ParentIndexNumber: 2, IndexNumber: 4}))});
+        if (params.parentId) { if (held === null) throw Error("down"); return JSON.stringify({Items: [], TotalRecordCount: held}); }
         return JSON.stringify({Items: params.isPlayed ? played[params.userId]?.[params.includeItemTypes] || []
         : added[params.includeItemTypes] || []});
       case "/System/Info":
         if (infoFailures > 0) { infoFailures -= 1; throw Error("down"); }
         return JSON.stringify(info);
-      case "/ScheduledTasks": return JSON.stringify([{Name: "Scan", LastExecutionResult: {Status: "Completed"}}]);
+      case "/ScheduledTasks": return JSON.stringify(tasks);
+      case "/Library/VirtualFolders": if (!libraries) throw Error("down"); return JSON.stringify(libraries);
       case "/Plugins": if (!plugins) throw Error("down"); return JSON.stringify(plugins);
       case "/System/ActivityLog/Entries": if (params.hasUserId) return JSON.stringify({Items: playback});
         if (activityDown && params.limit === 1000) throw Error("down");
-        return JSON.stringify({Items: params.type === "SessionStarted" ?
-        [{Type: "SessionStarted", UserId: "bob", ShortOverview: "IP address: 8.8.8.8", Date: ago(300)}] : failures});
+        if (params.type === "SessionStarted") await gates.get("started");
+        return JSON.stringify({Items: {SessionStarted: startedLog, AuthenticationSucceeded: successes}[params.type] || failures});
       case "/Items/Counts": return JSON.stringify({MovieCount: 2, SeriesCount: 0, EpisodeCount: 0, AlbumCount: 0, SongCount: 0});
       default: throw Error(`Unexpected API call: ${route}`);
     }
@@ -115,12 +127,28 @@ const api = {
   }
 };
 const cockpit = {
+  hidden: false,
+  addEventListener(name, handler) { assert.equal(name, "visibilitychange"); returning.push(handler); },
+  removeEventListener(name, handler) { assert.ok(returning.includes(handler)); returning.splice(returning.indexOf(handler), 1); },
+  // As in Cockpit: a page learns that it is hidden just before its first answer.
+  user: async () => { if (hiddenAtLogin) cockpit.hidden = true; return {}; },
+  permission: options => { permissions.push(options.admin); return {}; },
   spawn: async (command, options = {}) => {
     if (command[0] === "/usr/bin/stat") { if (typeof mode !== "string") throw mode; return mode; }
+    if (command[0] === "/usr/bin/grep") {
+      if (typeof mode !== "string") throw mode;
+      const [, option, pattern, file] = command, wanted = new RegExp(pattern.replaceAll("[[:space:]]", "\\s"));
+      assert.deepEqual([option, file, options.superuser], ["-oE", "/etc/cockpit/cockpit-jellyfin.toml", "require"]);
+      const lines = configText.split("\n").flatMap(line => wanted.exec(line)?.[0] ?? []);
+      if (!lines.length) throw Object.assign(Error("grep"), {problem: null, exit_status: 1});
+      handed.push(...lines);
+      return lines.join("\n");
+    }
     if (command[0] === "/usr/bin/systemctl") return `${serviceState}\n`;
     if (command[0] === "/usr/bin/date") return "+0000\n";
     if (command[0] === "/usr/bin/fail2ban-client") {
       asked.push([command.slice(1).join(" "), options.superuser]);
+      await gates.get("bans");
       const answer = command[1] === "banned" ? otherBans : jailBans;
       if (answer === null) throw Error("not running");
       return answer;
@@ -131,15 +159,26 @@ const cockpit = {
     if (!geoip) throw Object.assign(Error("not found"), {problem: "not-found"});
     return "GeoIP Country Edition: US, United States";
   },
-  file: () => ({read: async () => configText, close() {}}),
+  file: () => ({read: async () => { filesRead += 1; return configText; }, close() {}}),
   // Like Cockpit's own requests: they end when closed, and nothing else ends one that is never answered.
-  http: () => ({request: options => api.request(options), get: (...query) => {
-    if (!hanging) return api.get(...query);
-    let close;
-    asks.push(local(query[0]));
-    return Object.assign(new Promise((_, reject) => { close = problem => reject(Object.assign(Error(problem), {problem})); }), {close});
-  }}),
-  transport: {host: "nas"},
+  http: ({headers, ...options}) => {
+    // Without the key, only this may be asked.
+    if (!headers) return {get: (...query) => {
+      assert.deepEqual([query, options], [["/media/health"], {address: "127.0.0.1", port: 8096}]);
+      keyless.push(query[0]);
+      let close;
+      const answer = new Promise((resolve, reject) => { close = problem => reject(Object.assign(Error(problem), {problem})); outside().then(resolve, reject); });
+      return Object.assign(answer, {close});
+    }};
+    keys.push(/Token="(\w+)"/.exec(headers.Authorization)[1]);
+    return {request: options => api.request(options), get: (...query) => {
+      if (!hanging) return api.get(...query);
+      let close;
+      asks.push(local(query[0]));
+      return Object.assign(new Promise((_, reject) => { close = problem => reject(Object.assign(Error(problem), {problem})); }), {close});
+    }};
+  },
+  transport: {host: "nas", control: (command, message) => { assert.equal(command, "notify"); notices.push(JSON.parse(JSON.stringify(message))); }},
   jump: (...target) => jumps.push(target)
 };
 const window = {
@@ -159,7 +198,8 @@ class Clock extends Date {
   constructor(...value) { if (value.length) super(...value); else super(Clock.now()); }
   static now() { return Date.now() + clockAhead; }
 }
-const sandbox = {document, window, cockpit, setInterval: (action, delay) => { timers.set(delay / 1000, action); return 1; }, clearInterval() {},
+const sandbox = {document, window, cockpit, setInterval: (action, delay) => { timers.set(delay / 1000, action); return action; },
+  clearInterval: action => { for (const [delay, known] of timers) if (known === action) timers.delete(delay); },
   setTimeout: (action, delay) => { if (delay < 30000) return setImmediate(action); const limit = {action}; limits.add(limit); return limit; },
   clearTimeout: limit => limits.delete(limit), Date: Clock, URL, console};
 const assets = path.join(__dirname, "../cockpit");
@@ -172,6 +212,14 @@ const refresh = async () => { await $("refresh").click(); await settle(); };
 const titles = id => $(id).children.map(row => row.children[1]?.children[0].textContent);
 const order = () => $("users").children.map(row => row.children[0].children[0].textContent).join(" ");
 const cell = (row, column) => text($("users").children[row].children[column]);
+// What the menu says now, checked against what the Overview says; how often it was said is up to the caller.
+const menu = () => {
+  const {page_status: status} = notices.findLast(message => "page_status" in message), {board, notifications} = notices.findLast(message => "board" in message);
+  assert.equal(board, "overview:health");
+  const title = status ? status.title : "";
+  assert.deepEqual([status, notifications], title ? [{type: "error", title}, [{type: "error", title: title.startsWith("Jellyfin") ? title : `Jellyfin: ${title}`, link: "jellyfin"}]] : [null, []]);
+  return title;
+};
 const sortBy = key => { $(`users-sort-${key}`).click(); return order(); };
 
 // A test left waiting for something that never comes ends without an error: it fails unless it reaches its end.
@@ -179,6 +227,7 @@ process.exitCode = 1;
 (async () => {
   await settle();
   assert.equal($("source").textContent, "Jellyfin API at http://127.0.0.1:8096/media");
+  assert.deepEqual([menu(), notices.length, keyless.length], ["", 2, 0], "a page that is opened at once reads all there is, and has nothing to warn about");
   // Library: two separate lists, songs grouped by album, and a choice of user that survives a refresh.
   assert.deepEqual(titles("played"), ["Night Ferry", "Nosferatu", "Sintel"]);
   assert.match(text($("played")), /Various Artists · 2 tracks · Alice/);
@@ -239,8 +288,15 @@ process.exitCode = 1;
   sessions = ["0001-01-01T00:00:00.0000000Z", ago(60)].map((LastPlaybackCheckIn, i) => ({...sessions[1], UserId: ["alice", "dan"][i], Id: String(i), LastPlaybackCheckIn}));
   await refresh();
   for (const name of ["Alice", "Dan"]) { const row = order().split(" ").indexOf(name); assert.deepEqual([2, 3, 4].map(column => cell(row, column)), ["Web", "US|8.8.4.4", "Disconnect"], name); }
+  // FFmpeg says how fast it converts, which is not the video's frame rate.
+  sessions = [{...watching[0], TranscodingInfo: {VideoCodec: "h264", Framerate: 181.96}}];
+  await refresh();
+  assert.match(text($("playing")), /Conversion speed 182 fps/);
+  assert.doesNotMatch(text($("playing")), /frame rate/i);
   sessions = watching;
   await refresh();
+  assert.doesNotMatch(text($("playing")), /Conversion speed/, "nothing is converted");
+  assert.equal(keys.length, 1, "while Jellyfin answers, Refresh doesn't read the settings again");
 
   // Playback errors: nothing converted yet, then failures read from Jellyfin's logs.
   assert.equal(text($("errors")), "Nothing was converted or repackaged in the past day.");
@@ -282,6 +338,7 @@ process.exitCode = 1;
   $("errors-range").change();
   assert.match(text($("errors")), /3 times/);
   assert.ok($("errors").children[0].className.includes("level-bad"), "three times: red");
+  assert.equal(menu(), "", "but not three times in the past day");
   const reads = () => requests.filter(r => r.route === "/System/Logs/Log").length;
   const before = reads();
   await refresh();
@@ -326,9 +383,72 @@ process.exitCode = 1;
   $("errors-range").value = "1";
   await refresh();
 
+  // Conversions that could not keep up, with how far each fell behind.
+  const slowJobs = [30, 60, 90].map(minutes => failedJob(minutes, "aaaa1111"));
+  for (const [i, file] of slowJobs.entries()) logTexts[file.Name] = ["ffmpeg -i file:\"/media/x.mkv\" -codec:v:0 libx264 out", "frame= 10 fps=1 q=-0.0 size=N/A time=00:00:30.00 bitrate=N/A speed=0.75x elapsed=0:00:40.00",
+    `frame= 99 fps=1 q=-0.0 size=N/A time=${["00:01:12.00 bitrate=N/A speed=0.6x elapsed=0:02:00.00", "01:00:00.00 bitrate=N/A speed=0.97x elapsed=1:01:50.00", "00:00:01.00 bitrate=N/A speed=0.02x elapsed=0:00:50.00"][i]}`,
+    "[q] command received. Exiting."].join("\n");
+  logFiles = [quiet, ...slowJobs.slice(1)];
+  await refresh();
+  assert.equal($("errors-summary").textContent, "2 checked · 2 too slow");
+  assert.equal(menu(), "");
+  logFiles = [quiet, ...slowJobs];
+  await refresh();
+  assert.match(text($("errors")), /Too slow to play smoothly3 times\|.*→ Turn on hardware acceleration/);
+  for (const each of ["0.6× speed, 48 s behind", "0.97× speed, 2 min behind", "0.02× speed, 49 s behind"]) assert.ok(text($("errors")).includes(`Episode · Conversion · ${each}`) || text($("errors")).includes(`Alice · ${each}`), each);
+  assert.equal(menu(), "Too slow to play smoothly");
+  logFiles = [quiet];
+  await refresh();
+  assert.equal(menu(), "", "and no longer");
+
+  // Library folders that the last scan left out, unless their library lists nothing.
+  const shelf = () => text($("health-checks")).match(/Libraries\|(.*?)Plugins/)[1].replace(/\|/g, "");
+  const scanLog = (minutes, ...paths) => { const name = `log_scan${minutes}_${paths.length}.log`, at = extra => `[${new Date(Date.now() - minutes * 60000 + extra).toISOString().slice(0, 23).replace("T", " ")} +00:00]`;
+    logTexts[name] = [`${at(-3600000)} [INF] Something`, ...paths.map(path => `${at(1000)} [WRN] Library folder "${path}" is inaccessible or empty, skipping`)].join("\n");
+    return {...quiet, Name: name, DateModified: ago(minutes - 1)}; };
+  libraries = [{Name: "Series", Locations: ["/media/series"], CollectionType: "tvshows", ItemId: "lib1"}, {Name: "Mixed", Locations: ["/media/mixed"], ItemId: "lib2"}];
+  tasks = scanTask(190);
+  await refresh();
+  assert.equal(shelf(), "✓All reachable");
+  held = 1264; logFiles = [scanLog(190, "/media/series")];
+  requests.length = 0;
+  await refresh();
+  assert.equal(shelf(), "!1 missing");
+  assert.match(text($("health-issues")), /Series: a library folder is empty or unreachable\|The last scan, 3h ago, skipped \/media\/series\. Its 1,264 episodes are still listed, but may not play\./);
+  assert.equal(menu(), "Series: a library folder is empty or unreachable");
+  const counted = () => plainParams(requests.filter(r => r.params.parentId)), plainParams = list => JSON.parse(JSON.stringify(list.map(r => r.params)));
+  assert.deepEqual(counted(), [{parentId: "lib1", recursive: true, excludeLocationTypes: "Virtual", limit: 0, includeItemTypes: "Episode"}]);
+  await refresh();
+  assert.equal(counted().length, 1, "counted once for each scan");
+  tasks = scanTask(170); held = null; logFiles = [scanLog(170, "/media/mixed")];
+  await refresh();
+  assert.match(text($("health-issues")), /What it held is still listed/);
+  assert.equal(counted().at(-1).filters, "IsNotFolder");
+  held = 0;
+  await refresh();
+  assert.equal(shelf(), "✓All reachable", "a library that lists nothing has lost nothing");
+  assert.equal(menu(), "");
+  // "All reachable" needs proof: a scan that ended, and all that the server logged since.
+  for (const [why, last, files, expected] of [["no log that old", scanTask(400), [scanLog(180)], "?No recent scan"], ["cancelled", scanTask(180, "Cancelled"), [scanLog(180)], "?Scan unfinished"],
+    ["never", [{Name: "Scan", Key: "RefreshLibrary"}], [scanLog(180)], "?No scan yet"], ["a log that was not read", scanTask(180), [scanLog(180), {...quiet, Name: "log_unread.log"}], "?Could not check"]]) {
+    tasks = last; logFiles = files;
+    await refresh();
+    assert.equal(shelf(), expected, why);
+  }
+  // A scan of a week ago: the logs are read back to it.
+  tasks = scanTask(10000); held = 5; logFiles = [quiet, scanLog(10000, "/media/series")];
+  await refresh();
+  assert.equal(shelf(), "!1 missing");
+  libraries = null;
+  await refresh();
+  assert.equal(shelf(), "?Could not check");
+  libraries = []; tasks = scanTask(180); logFiles = [quiet];
+  await refresh();
+
   // Health: nothing wrong, then a source that cannot be read, then real issues.
   assert.equal(buttons("health-checks", "").length, 0, "healthy checks are not buttons");
   assert.match(text($("health-issues")), /Nothing needs your attention/);
+  assert.ok(requests.every(r => r.params.type !== "AuthenticationSucceeded"), "who signed in is not looked up without a reason");
   plugins = null;
   await refresh();
   assert.match(text($("health-checks")), /Plugins.*Could not check/);
@@ -341,6 +461,23 @@ process.exitCode = 1;
   await refresh();
   assert.equal($("health-summary").textContent, "3 issues to look at");
   assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|All from 9\.9\.9\.9 \(United States\), the last one 18m ago/);
+  assert.equal(menu(), "3 issues");
+  // Did one work in the end? The log of successful sign-ins is read only now, and tells whose address it is.
+  assert.equal(requests.find(r => r.params.type === "AuthenticationSucceeded")?.params.limit, 1000);
+  const entered = (Type, minutes) => ({Type, UserId: "bob", ShortOverview: "IP address: 9.9.9.9", Date: ago(minutes)}), usualLog = startedLog;
+  successes = [entered("AuthenticationSucceeded", 10)];
+  await refresh();
+  assert.match(text($("health-issues")), /Bob signed in after 5 failed sign-ins\|All from 9\.9\.9\.9 \(United States\), an address Bob had not used before\. Signed in 10m ago\./);
+  assert.match($("health-issues").children.find(row => /Bob/.test(text(row))).className, /level-bad/);
+  startedLog = [...usualLog, entered("SessionStarted", 9000)];
+  await refresh();
+  assert.match(text($("health-issues")), /an address Bob has used before/);
+  assert.match($("health-issues").children.find(row => /Bob/.test(text(row))).className, /level-warn/);
+  activityDown = true;
+  await refresh();
+  assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|/, "the failures alone, when the rest cannot be read");
+  activityDown = false; successes = []; startedLog = usualLog;
+  await refresh();
   const highlighted = () => $("health-issues").children.filter(row => /highlighted/.test(row.className)).map(text);
   assert.equal(highlighted().length, 0);
   buttons("health-checks", "Plugins")[0].click();
@@ -370,6 +507,13 @@ process.exitCode = 1;
   confirm.click();
   confirm.click();
   assert.match(text($("health-issues")), /Restarting…/);
+  // Meanwhile Jellyfin is down, as it should be: nothing to warn about.
+  const warned = notices.length;
+  refused = 503;
+  for (const seconds of [60, 15]) { timers.get(seconds)(); await settle(); }
+  assert.match(text($("health-issues")), /Restarting…/);
+  assert.equal(notices.length, warned);
+  refused = 0;
   await settle();
   assert.deepEqual(writes, ["POST /System/Restart"], "sent once");
   assert.equal($("action-feedback").textContent, "Jellyfin restarted.");
@@ -382,6 +526,7 @@ process.exitCode = 1;
   down = true;
   await refresh();
   assert.equal($("connection").textContent, "API unavailable");
+  assert.equal(menu(), "Jellyfin is not answering");
   assert.match(text($("health-issues")), /No check could be read\. Open Service above/);
   assert.doesNotMatch($("signins-count").textContent, /\b0 in 24 hours/, "not checked is not the same as none");
   down = false;
@@ -394,6 +539,7 @@ process.exitCode = 1;
   for (const id of ["users", "playing"]) assert.equal(text($(id)).replace(/\|/g, ""), "Jellyfin rejected the API key (HTTP 401).", id);
   for (const id of ["users-count", "playing-count"]) assert.equal($(id).textContent, "Could not check", id);
   assert.match(text($("health-issues")), /No check could be read/);
+  assert.equal(menu(), "Jellyfin rejected the API key (HTTP 401)");
   $("users-sort-name").click();
   assert.match(text($("users")), /rejected the API key/);
   refused = 0;
@@ -401,7 +547,7 @@ process.exitCode = 1;
   assert.equal(order().split(" ").length, users.length);
   assert.equal($("users-count").textContent, `${users.length} registered accounts`);
   assert.equal($("playing-count").textContent, "1 active stream");
-  assert.match(text($("health-checks")), /Running normally.*Responding/, "without waiting for its turn");
+  assert.match(text($("health-checks")), /Running.*Responding/, "without waiting for its turn");
   const write = api.request;
   api.request = async options => { await write(options); down = true; return ""; };
   buttons("users", "Disconnect")[0].click();
@@ -410,19 +556,50 @@ process.exitCode = 1;
   api.request = write; down = false; writes.length = 0;
   await tick(15);
 
-  // Back on a tab that was hidden: what missed its turn is read at once, and only that.
+  // Hidden, in another tab or behind another of Cockpit's pages: nothing is asked for a while. Back on it, what
+  // missed its turn is read at once, and only that.
   const comeBack = async () => { requests.length = 0; for (const handler of returning) handler(); await settle(); return new Set(requests.map(r => r.route)); };
-  document.hidden = true;
+  cockpit.hidden = true;
   clockAhead = 61000;
-  await tick(60);
-  assert.equal((await comeBack()).size, 0, "nothing while hidden");
-  document.hidden = false;
+  requests.length = 0;
+  for (const seconds of [15, 60, 300]) await tick(seconds);
+  assert.deepEqual(requests, [], "nothing while hidden");
+  assert.equal((await comeBack()).size, 0, "nor when only the tab comes back");
+  cockpit.hidden = false;
   let routes = await comeBack();
   assert.ok(routes.has("/Sessions") && routes.has("/System/Info") && routes.has("/System/Logs") && !routes.has("/Items/Counts"));
   assert.deepEqual([...await comeBack()], ["/Sessions"], "the rest was just read");
   clockAhead = 400000;
   routes = await comeBack();
   assert.ok(routes.has("/System/Info") && routes.has("/Items/Counts"));
+  // On another of Cockpit's pages, a check now and then keeps its menu right. Behind another tab, nobody sees it.
+  const ticks = async () => { requests.length = 0; for (const seconds of [15, 60, 300]) await tick(seconds); return new Set(requests.map(r => r.route)); };
+  cockpit.hidden = true;
+  clockAhead += 599000;
+  assert.equal((await ticks()).size, 0);
+  clockAhead += 2000;
+  document.hidden = true;
+  assert.equal((await ticks()).size, 0);
+  document.hidden = false;
+  plugins = [{Name: "Broken", Status: "Malfunctioned"}, {Name: "Broken too", Status: "Malfunctioned"}];
+  assert.equal(menu(), "2 issues");
+  failures = [];
+  routes = await ticks();
+  assert.ok(routes.has("/Sessions") && routes.has("/System/Info") && routes.has("/System/Logs") && !routes.has("/Items/Counts") && !routes.has("/Items"));
+  assert.equal((await ticks()).size, 0, "then not for another ten minutes");
+  refused = 502;
+  clockAhead += 601000;
+  await ticks();
+  assert.equal(menu(), "Jellyfin answers with an error (HTTP 502)");
+  refused = 0;
+  clockAhead += 100000;
+  assert.equal((await ticks()).size, 0);
+  clockAhead += 21000;
+  assert.ok((await ticks()).has("/System/Info"), "two minutes after a failure, to see it end");
+  assert.notEqual(menu(), "Jellyfin answers with an error (HTTP 502)");
+  cockpit.hidden = false;
+  plugins = [{Name: "One", Status: "Active"}];
+  await comeBack();
   clockAhead = 0;
 
   // A server that hangs: said once the limit runs out, asked again only now and then, and noticed when it answers.
@@ -457,7 +634,7 @@ process.exitCode = 1;
   await tick(15);
   assert.equal($("connection").textContent, "Connected");
   await tick(60);
-  assert.match(text($("health-checks")), /Running normally.*Responding/);
+  assert.match(text($("health-checks")), /Running.*Responding/);
   assert.equal(limits.size, 0);
   clockAhead = 0;
 
@@ -525,6 +702,26 @@ process.exitCode = 1;
   assert.deepEqual(rows[3].slice(1), ["guest1 (unknown)", "1", "2d ago", "By another jail (sshd)"]);
   assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|All from 9\.9\.9\.9 \(United States\), the last one 18m ago\. The address is banned\./);
   assert.match($("health-issues").children.find(row => /Bob/.test(text(row))).className, /level-warn/);
+  // The menu waits for all that decides the colour: the bans, then where Bob used to sign in from.
+  let release = hold("bans");
+  notices.length = 0;
+  await load();
+  assert.deepEqual(notices, [], "a red that turns amber a moment later would be a false alarm");
+  release();
+  await settle();
+  assert.deepEqual([menu(), notices.length], ["", 2]);
+  const formerBans = jailBans, formerLog = startedLog;
+  jailBans = ""; successes = [entered("AuthenticationSucceeded", 10)]; startedLog = [entered("SessionStarted", 9000)];
+  release = hold("started");
+  notices.length = 0;
+  await load();
+  assert.deepEqual(notices, []);
+  assert.match(text($("health-issues")), /5 failed sign-ins for Bob\|/, "what is known so far");
+  release();
+  await settle();
+  assert.match(text($("health-issues")), /an address Bob has used before/);
+  assert.deepEqual([menu(), notices.length], ["", 2]);
+  jailBans = formerBans; successes = []; startedLog = formerLog;
   users.find(user => user.Name === "Bob").Policy.IsDisabled = true;
   await refresh();
   assert.match(text($("health-issues")), /The address is banned\. The account is disabled\.\|→ If it was Bob/);
@@ -592,6 +789,123 @@ process.exitCode = 1;
     if (typeof expected === "string") assert.equal($("notice").textContent, expected); else assert.match($("notice").textContent, expected);
     assert.doesNotMatch($("notice").textContent, new RegExp(key));
   }
-  console.log("Page tests passed: library, users, health, restart and bans.");
+
+  // Once the cause is corrected, Refresh is enough: the page starts as if nothing had happened.
+  for (const [stat, content] of [["0:0 644\n", valid], [good, null], [good, valid.replace("http:", "ftp:")],
+    [Object.assign(Error("denied"), {problem: "access-denied"}), valid]]) {
+    mode = stat; configText = content;
+    timers.clear();
+    await load();
+    const notice = $("notice").textContent;
+    requests.length = 0;
+    await refresh();
+    assert.equal($("notice").textContent, notice, "still wrong: still said");
+    assert.equal($("connection").textContent, "Configuration required");
+    assert.deepEqual([requests.length, timers.size, $("refresh").disabled], [0, 0, false]);
+    mode = good; configText = valid;
+    await refresh();
+    assert.equal($("notice").hidden, true, notice);
+    assert.equal($("connection").textContent, "Connected", notice);
+    assert.deepEqual([...timers.keys()], [15, 60, 300], "and refreshes by itself from then on");
+  }
+  // The same when Jellyfin refused the settings: a new key, and no jail any more, are taken into account.
+  jailBans = ban("9.9.9.9", 17, 172800);
+  configText = `${valid}[fail2ban]\njail = "jellyfin-auth"\n`;
+  await load();
+  assert.match($("signins-count").textContent, /1 banned by jellyfin-auth/);
+  refused = 401;
+  await tick(15);
+  const renewed = key.toLowerCase();
+  configText = valid.replace(key, renewed);
+  const schedules = [...timers.values()];
+  refused = 0;
+  await refresh();
+  assert.equal(keys.at(-1), renewed);
+  assert.equal($("connection").textContent, "Connected");
+  assert.equal($("signins-panel").hidden, true, "the bans of a jail that is no longer named are gone");
+  assert.deepEqual([...timers.values()], schedules, "nothing is scheduled twice");
+  const known = keys.length;
+  await refresh();
+  assert.equal(keys.length, known);
+  // Cockpit itself reloads a page that asks about administrator access, when that access changes.
+  permissions.length = 0;
+  await load();
+  assert.deepEqual(permissions, [true]);
+
+  // Cockpit loads the page at login, hidden. Until someone opens it, the key stays in its file: only the address is
+  // read, and Jellyfin is only asked whether it answers.
+  const start = async () => { for (const list of [returning, notices, keyless, handed, requests, asks]) list.length = 0; timers.clear(); keys.length = 0; filesRead = 0; clockAhead = 0; await load(); };
+  const untouched = () => assert.deepEqual([filesRead, keys.length, requests.length, asks.length], [0, 0, 0, 0], "no key, nothing that needs it");
+  const wait = async milliseconds => { clockAhead += milliseconds; await tick(60); };
+  hiddenAtLogin = true; down = false; refused = 0; failures = []; plugins = [{Name: "One", Status: "Active"}];
+  await start();
+  untouched();
+  assert.deepEqual(handed, ["[server]", 'url = "http://127.0.0.1:8096/media"', "[authentication]"]);
+  assert.deepEqual([keyless.length, notices.length, menu()], [1, 2, ""], "a warning left from before is taken back");
+  await wait(599000);
+  assert.equal(keyless.length, 1);
+  document.hidden = true;
+  await wait(2000);
+  assert.equal(keyless.length, 1, "nobody sees the menu");
+  document.hidden = false;
+  outside = async () => { throw Object.assign(Error("refused"), {problem: "not-found"}); };
+  await wait(0);
+  assert.deepEqual([keyless.length, notices.length, menu()], [2, 4, "Jellyfin is not answering"]);
+  for (const [status, expected] of [[503, "Jellyfin is starting, or its database is not responding"], [401, "Jellyfin answers with an error (HTTP 401)"]]) {
+    outside = async () => { throw Object.assign(Error("refused"), {status}); };
+    await wait(121000);
+    assert.equal(menu(), expected);
+  }
+  // One that hangs is given up on, and not asked twice at once.
+  outside = () => new Promise(() => {});
+  await wait(121000);
+  const pending = keyless.length;
+  await wait(601000);
+  assert.equal(keyless.length, pending);
+  await runOut();
+  assert.equal(menu(), "Jellyfin is not answering");
+  const said = notices.length;
+  await wait(121000);
+  await runOut();
+  assert.equal(notices.length, said, "said once");
+  untouched();
+  // Opened: everything is read, the check without the key is over, and its late answer changes nothing.
+  let late;
+  outside = () => new Promise((_, reject) => { late = reject; });
+  await wait(121000);
+  const total = keyless.length;
+  cockpit.hidden = false;
+  for (const handler of [...returning]) handler();
+  await settle();
+  assert.deepEqual([keys, filesRead, $("connection").textContent, menu()], [[renewed], 1, "Connected", ""]);
+  assert.deepEqual([...timers.keys()], [15, 60, 300]);
+  late(Error("too late"));
+  await settle();
+  assert.equal(menu(), "");
+  await wait(601000);
+  assert.deepEqual([keyless.length, menu(), returning.length], [total, "", 1]);
+  // Without the rights or usable settings, nothing is known: nothing is asked, or said.
+  for (const [stat, content] of [[Object.assign(Error("denied"), {problem: "access-denied"}), valid], [good, valid.replace("http:", "ftp:")], [good, "nothing"]]) {
+    mode = stat; configText = content;
+    await start();
+    untouched();
+    assert.deepEqual([keyless, notices], [[], []]);
+  }
+  mode = good; configText = valid; hiddenAtLogin = false; cockpit.hidden = false;
+  // Opened on something red: said once, when all is read, and not taken back in between.
+  const calm = logFiles;
+  logFiles = [quiet, ...slowJobs];
+  await start();
+  assert.deepEqual([menu(), notices.length], ["Too slow to play smoothly", 2]);
+  logFiles = calm;
+  // Settings that stop being usable: the page says so, and the menu forgets what it knew.
+  refused = 401;
+  await start();
+  assert.equal(menu(), "Jellyfin rejected the API key (HTTP 401)");
+  mode = "0:0 644\n";
+  await refresh();
+  assert.equal(menu(), "");
+  console.log("Page tests passed: library, users, health, restart, bans, settings, and Cockpit's menu.");
   process.exitCode = 0;
-})().catch(error => { console.error(error); });
+// What a failed test leaves waiting, such as a restart, must not keep it running.
+})().catch(error => { console.error(error); process.exit(1); });

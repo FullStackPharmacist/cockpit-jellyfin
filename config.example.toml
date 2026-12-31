@@ -1,7 +1,8 @@
 # /etc/cockpit/cockpit-jellyfin.toml
 # Root-owned settings of the Cockpit Jellyfin page (mode 0600).
 # The installer copies this template on first install and never changes it afterwards.
-# The page reads it when it loads, and says so if a value is invalid.
+# The page reads it when you open it, and says so if a value is invalid. Refresh reads it
+# again if it was invalid or Jellyfin could not be read; otherwise, reload the page.
 
 [server]
 # Jellyfin's HTTP(S) address, local or remote. If you set a base URL in Jellyfin's

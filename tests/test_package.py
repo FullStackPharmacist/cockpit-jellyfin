@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 
 base = Path(__file__).resolve().parents[1]
 assets = base / 'cockpit'
@@ -25,7 +27,7 @@ for forbidden in ('fetch(', 'XMLHttpRequest', '.post(', '.put(',
                   'state.api.delete(', 'localStorage', 'sessionStorage', 'eval(', 'innerHTML',
                   'api_key=', 'api_key: "'):
     assert forbidden not in runtime_app, forbidden
-assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 5
+assert 'cockpit.spawn([' in app and app.count('cockpit.spawn(') == 6
 assert '["/usr/bin/stat", "-c", "%u:%g %a"' in app
 # The service is only looked up; Cockpit's own page manages it.
 assert '["/usr/bin/systemctl", "show", SERVICE,' in app and app.count('systemctl') == 1
@@ -36,7 +38,7 @@ assert json.loads((base / 'cockpit/manifest.json').read_text())['requires'] == {
 assert not re.search(r'\.title = |\btitle=', app + (base / 'cockpit/index.html').read_text())
 assert 'ellipsis' not in ''.join(path.read_text() for path in (base / 'cockpit').glob('*.css'))
 # Country lookups stay on this server and need no privilege.
-assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 3
+assert '[v6 ? "/usr/bin/geoiplookup6" : "/usr/bin/geoiplookup"' in app and app.count('superuser:') == 4
 assert 'cockpit.http(' in app and 'cockpit.file(' in app
 assert '/etc/cockpit/cockpit-jellyfin.toml' in app
 assert 'superuser: "require"' in app and '...state.config.connection' in app
@@ -46,8 +48,19 @@ assert 'headers: {Authorization: authorization}' in app
 assert 'getJSON("/System/Info", {}, {probe: true})' in app
 assert 'state.api.get(' in app
 # Cockpit sets no time limit: every request goes through the one place that does.
-assert runtime_app.count('http.get(') == 1 and runtime_app.count('http.request(') == 1 and runtime_app.count('ask(() => http.') == 2
+assert runtime_app.count('http.get(') == 2 and runtime_app.count('http.request(') == 1 and runtime_app.count('ask(() => http.') == 3
 assert 'state.api.request({method: "DELETE", path: "/Devices", params: {id}, body: ""})' in app
+# Cockpit loads the page at login, for the warning in its menu. Until it is opened, grep hands over the address, never the key.
+assert manifest['preload'] == ['index']
+pattern = json.loads(re.search(r'const ADDRESS = (".*");', app)[1])
+assert '["/usr/bin/grep", "-oE", ADDRESS, CONFIG], {superuser: "require"' in app
+with tempfile.NamedTemporaryFile('w', suffix='.toml') as file:
+    file.write('# url = "old"\n[server] # key: SECRET\n  url = "https://example.com"\nallow_insecure_connections=true\nallow_untrusted_certificates = false\n'
+               'url_key = "SECRET"\n\n[authentication]\napi_key = "SECRET"\n#api_key = "SECRET"\n\tapi_key="SECRET url = x"\n[display]\nrecent_limit = 5\n')
+    file.flush()
+    given = subprocess.run(['/usr/bin/grep', '-oE', pattern, file.name], capture_output=True, text=True, check=True).stdout
+assert given.split('\n') == ['[server]', '  url = "https://example.com"', 'allow_insecure_connections=true', 'allow_untrusted_certificates = false',
+                             '[authentication]', '[display]', ''], given
 # The only two write operations, and the restart asks first.
 assert 'state.api.request({method: "POST", path: "/System/Restart", body: ""})' in app
 assert app.count('state.api.request(') == 2 and app.count('method: "') == 2

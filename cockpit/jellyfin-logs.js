@@ -136,6 +136,15 @@
   const FONTS = {key: "fonts", warning: true, title: "Some subtitle characters may not show",
     detail: "A font for these subtitles is missing.", advice: "Set a fallback font folder in Jellyfin's playback settings.",
     patterns: p("fontselect: failed to find any fallback", "Glyph 0x[0-9A-F]+ not found")};
+  // Nothing failed, but this many seconds behind real time, whoever watched had to wait.
+  const BEHIND = 15;
+  const SLOW = {key: "slow", slow: true, title: "Too slow to play smoothly",
+    detail: "Jellyfin converted more slowly than the video plays, so playback had to stop and wait.",
+    advice: hw => hw ? "The graphics card could not keep up: choose a lower quality on the device, or play a version that needs no conversion." :
+      "Turn on hardware acceleration in Jellyfin's transcoding settings, or play a version that needs no conversion."};
+  const SLOW_COPY = {key: "slow-copy", slow: true, title: "Read too slowly to play smoothly",
+    detail: "Jellyfin only had to repackage the video, but more slowly than it plays, so playback had to stop and wait.",
+    advice: "Check the disk or network share that holds the media: it may be busy or failing."};
   const ERRORISH = /error|fail|invalid|unable|cannot|could not|not found|denied/i;
   const PROGRESS = /^\s*(frame|size)=|\bspeed=/;
 
@@ -146,10 +155,29 @@
     const device = /-(?:init_hw_device|hwaccel)\s+(\w+)/.exec(command);
     return device ? {cuda: "nvenc", qsv: "qsv", vaapi: "vaapi"}[device[1]] || null : null;
   }
+  /* How far a job fell behind someone who watches from its start, at the worst moment: {behind, speed}, or null when
+   * it kept up. jellyfin-ffmpeg leaves the pauses that Jellyfin asks for out of the elapsed time. Another FFmpeg pauses
+   * by asking for a command, which counts as elapsed: its log cannot tell. */
+  const seconds = clock => clock.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+  function lag(lines) {
+    let worst = {behind: 0};
+    for (const line of lines) {
+      if (line.startsWith("Enter command:")) return null;
+      const found = line.includes("speed=") &&
+        /\btime=(\d+:\d\d:\d\d(?:\.\d+)?)\s.*\bspeed=\s*([\d.]+(?:e[+-]?\d+)?)x(?:\s+elapsed=(\d+:\d\d:\d\d(?:\.\d+)?))?/.exec(line);
+      if (!found) continue;
+      // FFmpeg before 7.1 gives only the speed.
+      const time = seconds(found[1]), speed = Number(found[2]), elapsed = found[3] ? seconds(found[3]) : speed > 0 ? time / speed : 0;
+      if (elapsed - time > worst.behind) worst = {behind: elapsed - time, speed: time / elapsed};
+    }
+    return worst.behind >= BEHIND ? worst : null;
+  }
   // One FFmpeg log: what was played, and whether and why it failed.
   function ffmpeg(text) {
     const lines = String(text || "").split(/\r?\n/);
-    const result = {failed: false, cause: null, line: "", hw: null, source: null};
+    const result = {failed: false, cause: null, line: "", hw: null, source: null, lag: null};
+    // Live television cannot be converted faster than it is broadcast.
+    let live = false, copies = false;
     for (const line of lines.slice(0, 10)) {
       const trimmed = line.trim();
       if (!result.source && trimmed.startsWith("{")) {
@@ -158,8 +186,13 @@
           if (source && typeof source === "object") result.source = {id: String(source.Id || "").toLowerCase(),
             name: String(source.Name || ""), path: String(source.Path || ""),
             video: Array.isArray(source.MediaStreams) ? source.MediaStreams.some(stream => stream && stream.Type === "Video") : null};
+          live = Boolean(source && (source.IsInfiniteStream || source.ReadAtNativeFramerate));
         } catch (_) { /* Not the media description. */ }
-      } else if (!result.hw && / -i /.test(trimmed)) result.hw = hardware(trimmed);
+      } else if (!result.hw && / -i /.test(trimmed)) {
+        result.hw = hardware(trimmed);
+        live ||= / -re /.test(trimmed);
+        copies = /-(?:codec:v|c:v|vcodec)(?::0)?\s+copy\b/.test(trimmed);
+      }
     }
     const fatal = lines.findIndex(line => FATAL.some(pattern => pattern.test(line)));
     if (fatal >= 0) {
@@ -168,7 +201,11 @@
       // The error FFmpeg gave just before giving up, or the fatal line itself.
       const before = lines.slice(Math.max(0, fatal - 6), fatal).reverse().find(line => ERRORISH.test(line) && !PROGRESS.test(line));
       result.line = brief(/Conversion failed!/.test(lines[fatal]) && before ? before : lines[fatal], 300);
-    } else if (lines.some(line => FONTS.patterns.some(pattern => pattern.test(line)))) result.cause = FONTS;
+    } else {
+      result.lag = live ? null : lag(lines);
+      if (result.lag) result.cause = copies ? SLOW_COPY : SLOW;
+      else if (lines.some(line => FONTS.patterns.some(pattern => pattern.test(line)))) result.cause = FONTS;
+    }
     return result;
   }
 
@@ -207,9 +244,18 @@
     return out;
   }
   // What the page needs from a server log. understood: at least one line had a known form. empty: nothing to understand.
+  // since: its first entry.
   function server(text) {
     const list = entries(text);
-    return {understood: list.length > 0, empty: !/\S/.test(String(text || "")), http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list), denied: denied(list)};
+    return {understood: list.length > 0, empty: !/\S/.test(String(text || "")), http: httpErrors(list), database: databaseErrors(list), crashes: crashes(list), denied: denied(list),
+      skipped: skipped(list), since: list.length ? list[0].stamp : 0};
+  }
+  // Library folders that a scan left out. Jellyfin keeps what it knows of them, and says so nowhere else.
+  function skipped(list) {
+    return list.flatMap(entry => {
+      const found = /^Library folder (.+) is inaccessible or empty, skipping\.?$/.exec(entry.message);
+      return found ? [{stamp: entry.stamp, path: unquote(found[1])}] : [];
+    });
   }
   // Sign-ins Jellyfin refused. Its activity log leaves out those for unknown and disabled accounts.
   function denied(list) {
@@ -292,7 +338,8 @@
         level: !group.warning && group.items.length >= REPEATED ? "bad" : "warn"};
     }).sort((a, b) => (a.level === "bad" ? 0 : 1) - (b.level === "bad" ? 0 : 1) || b.items[0].created - a.items[0].created);
     return {checked: recent.length, failed: recent.filter(job => job.result.failed).length,
-      warnings: recent.filter(job => !job.result.failed && job.result.cause).length, groups: list};
+      slow: recent.filter(job => job.result.cause?.slow).length,
+      warnings: recent.filter(job => !job.result.failed && job.result.cause && !job.result.cause.slow).length, groups: list};
   }
 
   // Who played it: only when every recent start of that item was by the same person.

@@ -69,6 +69,46 @@ assert.equal(L.ffmpeg("{not json\nffmpeg -i x").source, null);
 for (const code of ["404 Not Found", "4XX Client Error, but not one of 40{0,1,3,4}", "5XX Server Error reply"])
   assert.equal(job([`Error opening input: Server returned ${code}`]).cause.key, "network", code);
 
+// Conversions slower than what they play. rate(elapsed): how many seconds of video each second gives.
+const clock = s => `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+const progress = (duration, rate, older) => { const lines = []; let time = 0;
+  for (let e = .5; e <= duration; e += .5) { time += rate(e) / 2;
+    lines.push(`frame=${Math.round(time * 24)} fps= 14 q=-0.0 size=N/A time=${clock(time)} bitrate=N/A dup=2 drop=0 speed=${(time / e).toPrecision(3)}x${older ? "" : ` elapsed=${clock(e)}`}    `); }
+  return [...lines, "[q] command received. Exiting."]; };
+const slowness = lines => { const {failed, cause, lag} = job(lines); return failed ? "failed" : cause ? [cause.key, Math.round(lag.behind), Number(lag.speed.toFixed(2))] : null; };
+for (const older of [false, true]) for (const [what, expected, duration, rate] of [
+  ["five times faster", null, 600, () => 5], ["slow to start, then fast", null, 600, e => e < 6 ? 0 : 3], ["exactly as fast", null, 1800, () => 1],
+  ["a little slower, for a short time", null, 100, () => .9], ["slower", ["slow", 48, .6], 120, () => .6], ["a little slower, for long", ["slow", 60, .9], 600, () => .9],
+  ["given up on early", ["slow", 28, .3], 40, () => .3], ["a heavy scene, caught up later", ["slow", 36, .4], 600, e => e <= 60 ? .4 : 5]])
+  assert.deepEqual(slowness(progress(duration, rate, older)), expected, `${what}${older ? ", FFmpeg before 7.1" : ""}`);
+const slow = progress(120, () => .6);
+result = job(slow, "/usr/lib/jellyfin-ffmpeg/ffmpeg -i file:\"/media/films/Sintel.mkv\" -codec:v:0 libx264 out.m3u8");
+assert.match(result.cause.advice(result.hw), /^Turn on hardware acceleration/);
+assert.match(job(slow).cause.advice("vaapi"), /graphics card could not keep up/);
+result = job(slow, "ffmpeg -i file:\"/media/films/Sintel.mkv\" -codec:v:0 copy -codec:a:0 aac out.m3u8");
+assert.deepEqual([result.cause.key, /disk or network share/.test(result.cause.advice)], ["slow-copy", true], "no graphics card is involved");
+// Live television, and a file read at the speed it plays, cannot go faster. A log with pauses in it cannot tell.
+for (const more of [{IsInfiniteStream: true}, {ReadAtNativeFramerate: true}])
+  assert.equal(L.ffmpeg([JSON.stringify({Id: "tv", ...more}), "ffmpeg -i http://tuner/1 -codec:v:0 libx264 out.m3u8", ...slow].join("\n")).cause, null);
+assert.equal(job(slow, "ffmpeg -re -i x -codec:v:0 libx264 out.m3u8").cause, null);
+assert.equal(job(["Enter command: <target>|all <time>|-1 <command>[ <argument>]", ...slow]).cause, null);
+assert.equal(slowness([...slow, "Conversion failed!"]), "failed", "an error matters more");
+assert.equal(slowness(["[libass] Glyph 0x4E00 not found, selecting one more font", ...slow])[0], "slow", "and slowness more than a missing character");
+const slowReport = n => { const {checked, failed, slow: count, warnings, groups} = L.report(Array.from({length: n}, (_, i) => ({name: String(i), created: i, result: job(slow)})), 0);
+  return [checked, failed, count, warnings, groups.map(group => [group.level, group.title, group.items.length])]; };
+assert.deepEqual(plain(slowReport(2)), [2, 0, 2, 0, [["warn", "Too slow to play smoothly", 2]]]);
+assert.deepEqual(plain(slowReport(3)), [3, 0, 3, 0, [["bad", "Too slow to play smoothly", 3]]]);
+
+// Library folders that a scan left out, and how far back the log goes.
+const scanned = L.server(['[2026-12-29 03:00:00.000 +01:00] [INF] [22] Emby.Server.Implementations.ScheduledTasks.TaskManager: Executing Scan Media Library',
+  '[2026-12-29 03:00:01.120 +01:00] [WRN] [22] MediaBrowser.Controller.Entities.BaseItem: Library folder "/media/series" is inaccessible or empty, skipping',
+  '[2026-12-29 03:00:02.000 +01:00] [WRN] [22] MediaBrowser.Controller.Entities.BaseItem: Library folder /media/my films is inaccessible or empty, skipping',
+  '[2026-12-29 03:00:03.000 +01:00] [INF] [22] Jellyfin.X: Authentication request for "Library folder "/x" is inaccessible or empty, skipping" has been denied (IP: "203.0.113.9").'].join("\n"));
+assert.deepEqual(plain(scanned.skipped), [{stamp: Date.parse("2026-12-29T02:00:01.120Z"), path: "/media/series"},
+  {stamp: Date.parse("2026-12-29T02:00:02Z"), path: "/media/my films"}]);
+assert.equal(scanned.since, Date.parse("2026-12-29T02:00:00Z"));
+assert.deepEqual([L.server("").since, L.server("").skipped.length], [0, 0]);
+
 // The server log: request and database errors, and FFmpeg's exit codes.
 const server = [
   "[2026-12-20 08:51:00.123 +01:00] [ERR] [42] Jellyfin.Api.Middleware.ExceptionMiddleware: Error processing request. URL \"POST\" \"/Items/0123456789abcdef0123456789abcdef/PlaybackInfo\".",
@@ -166,7 +206,7 @@ assert.equal(report.groups[1].line, "[aac @ 0xaa] Error submitting audio frame t
 report = L.report(all, now - 3 * L.DAY);
 assert.equal(report.groups.find(g => g.title === "Unrecognised error").items.length, 2, "the same message, addresses aside");
 assert.equal(report.groups[0].items.length, 4);
-assert.deepEqual(plain(L.report([], 0)), {checked: 0, failed: 0, warnings: 0, groups: []});
+assert.deepEqual(plain(L.report([], 0)), {checked: 0, failed: 0, slow: 0, warnings: 0, groups: []});
 
 // Who watched: only when it can only be one person.
 const start = (UserId, ItemId, h) => ({Type: "VideoPlayback", UserId, ItemId, Date: new Date(hours(h)).toISOString()});

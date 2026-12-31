@@ -1,7 +1,7 @@
 "use strict";
 /* Jellyfin monitoring: GETs, plus two explicit actions: revoke a device, restart the server. */
 (function () {
-  const M = window.JellyfinModel, H = window.JellyfinHealth, L = window.JellyfinLogs, B = window.JellyfinBans;
+  const M = window.JellyfinModel, H = window.JellyfinHealth, L = window.JellyfinLogs, B = window.JellyfinBans, C = window.JellyfinConfig;
   const $ = id => document.getElementById(id);
   const state = {config: null, api: null, users: [], sessions: [], perUser: Object.create(null),
     added: [], addedError: "", selectedUser: "", userFailures: 0,
@@ -12,11 +12,16 @@
     addresses: new Map(), countries: new Map(), countriesAgain: false, geoipMissing: false,
     // When Jellyfin last left the sessions unanswered; 0 once it answers.
     silent: 0,
+    // What Cockpit's menu says about Jellyfin; undefined before the first check.
+    warned: undefined,
+    // The activity log of successful sign-ins, read when there is something to look for, and of started sessions.
+    // undefined before the first read, null when it could not be read.
+    successes: undefined, started: undefined,
     // null without a jail, or before the first read; then {failed} or {list, others, log}.
     bans: null,
     // listed: undefined while the first read runs, then whether the log list could be read.
     logs: {listed: undefined, healthy: undefined, http: undefined, database: undefined, denied: [], jobs: [], unread: [], playback: [],
-      cache: new Map(), items: new Map()}};
+      libraries: undefined, unscanned: "", held: new Map(), cache: new Map(), items: new Map()}};
   // Bound API queries independently of the rows shown.
   const overallLimit = () => Math.max(10, Math.min(15, state.config.recent_limit));
   const ROWS = 5, TRACKS = 100, EPISODES = 100;
@@ -24,6 +29,8 @@
   const RESTART_TIMEOUT = 120000, RESTART_POLL = 3000;
   // How long to wait for an answer, for a log (up to 20 MB), and before asking a silent server again.
   const LIMIT = 30000, LOG_LIMIT = 120000, RETRY = 120000;
+  // How often to check Jellyfin while another page of Cockpit is open.
+  const ELSEWHERE = 600000;
   const number = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString() : "—";
   function relativeTime(value) {
     const timestamp = M.epoch(value);
@@ -133,7 +140,20 @@
       renderServerMeta($("connection").classList.contains("online"));
       renderHealth(); renderSignIns();
     });
+    await refreshSuccesses();
     await resolveCountries();
+  }
+  // Whether someone got in after failed sign-ins: read only when there are enough of them.
+  async function refreshSuccesses() {
+    if (!H.suspicious(recentFailures())) return;
+    await locked("successes", async () => {
+      try {
+        const answer = await getJSON("/System/ActivityLog/Entries", {type: "AuthenticationSucceeded",
+          minDate: new Date(Date.now() - 30 * L.DAY).toISOString(), limit: 1000});
+        state.successes = Array.isArray(answer?.Items) ? answer.Items : null;
+      } catch (_) { state.successes = null; }
+      renderHealth();
+    });
   }
   function userName(id) {
     const user = state.users.find(u => H.sameId(u.Id) === H.sameId(id));
@@ -229,8 +249,12 @@
   function review() {
     const {info, tasks, plugins, log} = state.health, logs = state.logs;
     const database = logs.listed === undefined ? undefined : {healthy: logs.healthy, errors: logs.database};
+    const named = entries => H.visits(entries).map(visit => ({...visit, name: userName(visit.id)}));
+    // Without the started sessions, an address could pass for a new one.
+    const known = state.successes && state.started !== undefined;
     return H.review({info, tasks, plugins, failures: failures(log, L.DAY), signInLog: logsRead(),
-      database, http: logs.listed === undefined ? undefined : logs.http},
+      database, http: logs.listed === undefined ? undefined : logs.http, libraries: logs.libraries, unscanned: logs.unscanned,
+      signedIn: known ? named(state.successes) : [], visits: known ? named([...state.successes, ...state.started || []]) : []},
       {ago: stamp => relativeTime(new Date(stamp).toISOString()), streams: state.streams, user: userName, banned: banOf,
         disabled: name => state.users.some(user => user.Name === name && user.Policy?.IsDisabled === true), place: ip => {
         const country = state.countries.get(ip);
@@ -284,6 +308,29 @@
       [empty(unknown === checks.length ? `No check could be read.${$("service").hidden ? "" : " Open Service above to see whether Jellyfin is running."}` :
         unknown ? "Nothing found in the checks that worked." : "Nothing needs your attention.")]);
     target?.focus?.();
+    announce();
+  }
+  // Say it in Cockpit's menu too, and on its Overview, which shows it from Cockpit 375. An empty title clears both.
+  function warn(title) {
+    if (title === state.warned) return;
+    state.warned = title;
+    cockpit.transport.control("notify", {page_status: title ? {type: "error", title} : null});
+    cockpit.transport.control("notify", {board: "overview:health",
+      notifications: title ? [{type: "error", title: title.startsWith("Jellyfin") ? title : `Jellyfin: ${title}`, link: "jellyfin"}] : []});
+  }
+  function outage(error, keyless) {
+    const status = Number(error && error.status);
+    if (status === 503) return "Jellyfin is starting, or its database is not responding";
+    if (!keyless && (status === 401 || status === 403)) return apiError(error).replace(/(\(HTTP \d+\)).*/, "$1");
+    return status ? `Jellyfin answers with an error (HTTP ${status})` : "Jellyfin is not answering";
+  }
+  // Only what is red deserves a warning, and only once everything that decides it has been read.
+  function announce() {
+    const {logs} = state;
+    if (state.sessionsError || state.restart === "waiting" || !state.health || logs.listed === undefined) return;
+    if (state.config.jail && !state.bans) return;
+    if (H.suspicious(recentFailures()) && (state.successes === undefined || state.started === undefined)) return;
+    warn(H.warning(review().issues, L.report(logs.jobs, Date.now() - L.DAY).groups));
   }
   // The restart asks first, in place, and says how many streams it interrupts.
   function restartControls() {
@@ -344,19 +391,24 @@
   async function refreshLogs() {
     await locked("logs", async () => {
       const logs = state.logs, now = Date.now(), since = now - RANGE * L.DAY;
-      // Jellyfin answers 503 when its database check fails.
-      const healthy = await state.api.get("/health", {}).then(answer => ({Healthy: true, Unhealthy: false})[String(answer).trim()] ?? null,
-        error => Number(error && error.status) === 503 ? false : null);
+      const [healthy, scan, libraries] = await Promise.all([
+        // Jellyfin answers 503 when its database check fails.
+        state.api.get("/health", {}).then(answer => ({Healthy: true, Unhealthy: false})[String(answer).trim()] ?? null,
+          error => Number(error && error.status) === 503 ? false : null),
+        // Before the logs, which then hold all that this scan had to say.
+        getJSON("/ScheduledTasks").then(H.lastScan).catch(() => undefined),
+        getJSON("/Library/VirtualFolders").then(found => Array.isArray(found) ? found : null, () => null)]);
       let list = null;
       try { list = L.files(await getJSON("/System/Logs")); } catch (_) { /* Shown as not readable. */ }
       logs.healthy = healthy;
       if (!list) {
-        Object.assign(logs, {listed: false, http: null, database: null, denied: [], jobs: [], unread: []});
+        Object.assign(logs, {listed: false, http: null, database: null, libraries: null, denied: [], jobs: [], unread: []});
         renderHealth(); renderErrors(); renderSignIns();
         return;
       }
       // Bans can last longer than the days shown: with a jail, read every server log kept, up to 30 days.
-      const serverSince = state.config.jail ? now - 30 * L.DAY : since;
+      // Without one, those since the last scan of the libraries.
+      const serverSince = state.config.jail ? now - 30 * L.DAY : Math.max(now - 30 * L.DAY, Math.min(since, scan ? scan.start : since));
       const wanted = [...list.ffmpeg.filter(file => file.created >= since), ...list.main.filter(file => file.modified >= serverSince)]
         .filter(file => file.size <= L.MAX_BYTES);
       const names = new Set(wanted.map(file => file.name)), jobs = new Set(list.ffmpeg);
@@ -375,14 +427,26 @@
       }
       // "No errors" needs proof: every log of the last day was read, and the page knows their format.
       const parts = list.main.map(file => logs.cache.get(file.name)?.data).filter(Boolean);
-      const mainRead = parts.some(part => part.understood) && list.main.every(file => {
+      const allRead = start => parts.some(part => part.understood) && list.main.every(file => {
         const data = logs.cache.get(file.name)?.data;
-        return file.modified < now - L.DAY || Boolean(data && (data.understood || data.empty));
+        return file.modified < start || Boolean(data && (data.understood || data.empty));
       });
+      const mainRead = allRead(now - L.DAY);
       const lastDay = items => items.filter(item => item.stamp >= now - L.DAY);
       logs.http = mainRead ? lastDay(parts.flatMap(part => part.http)) : null;
       logs.database = mainRead ? lastDay(parts.flatMap(part => part.database)) : null;
       logs.denied = parts.flatMap(part => part.denied);
+      logs.libraries = null; logs.unscanned = "";
+      if (libraries && scan !== undefined) {
+        const missing = await Promise.all(H.missingFolders(parts.flatMap(part => part.skipped), libraries, scan)
+          .map(async folder => ({...folder, held: await countItems(folder)})));
+        // A library that lists nothing has lost nothing: its folder is just empty.
+        const lost = missing.filter(folder => folder.held !== 0);
+        // "All reachable" needs a scan that went to its end, and everything the server logged since.
+        if (lost.length || !scan || !scan.completed || allRead(scan.start)) logs.libraries = lost;
+        logs.unscanned = !scan ? "No scan yet" : !scan.completed ? "Scan unfinished" :
+          parts.some(part => part.since && part.since <= scan.start) ? "" : "No recent scan";
+      }
       const found = list.ffmpeg.filter(file => logs.cache.has(file.name)).map(file => {
         const result = logs.cache.get(file.name).data;
         return {...file, result, itemId: file.id || (result.source && result.source.id) || ""};
@@ -394,7 +458,21 @@
         unread: list.ffmpeg.filter(file => file.created >= since && !logs.cache.has(file.name))});
       renderHealth(); renderErrors(); renderSignIns();
     });
+    if (state.successes === undefined) await refreshSuccesses();
     await resolveCountries();
+  }
+  // How much a library lists, or null when Jellyfin does not say. Counted once for each scan.
+  async function countItems({id, type, stamp}) {
+    const {held} = state.logs, key = `${id} ${stamp}`, [types] = H.contents(type);
+    if (!id) return null;
+    if (!held.has(key)) {
+      try {
+        const answer = await getJSON("/Items", {parentId: id, recursive: true, excludeLocationTypes: "Virtual", limit: 0,
+          ...(types ? {includeItemTypes: types} : {filters: "IsNotFolder"})});
+        if (Number.isInteger(answer?.TotalRecordCount)) held.set(key, answer.TotalRecordCount);
+      } catch (_) { /* Told without a number. */ }
+    }
+    return held.get(key) ?? null;
   }
   // What was played, and by whom, for the jobs that are shown.
   async function describeJobs(shown, since) {
@@ -436,7 +514,7 @@
     const result = L.report(logs.jobs, Date.now() - days * L.DAY), span = days === 1 ? "the past day" : `the past ${days} days`;
     const unread = logs.unread.filter(file => file.created >= Date.now() - days * L.DAY).length;
     $("errors-summary").textContent = [result.failed ? `${result.failed} failed of ${result.checked}` : `${result.checked} checked`,
-      result.warnings && H.count(result.warnings, "warning"), unread && `${unread} not read`].filter(Boolean).join(" · ");
+      result.slow && `${result.slow} too slow`, result.warnings && H.count(result.warnings, "warning"), unread && `${unread} not read`].filter(Boolean).join(" · ");
     const rows = result.groups.map(group => {
       const row = node("div", `issue level-${group.level}`), text = node("div", "issue-text"), title = node("strong", "", group.title);
       if (group.items.length > 1) title.append(node("span", "tag", `${group.items.length} times`));
@@ -448,7 +526,7 @@
         const {name: item, type} = jobName(job), entry = node("div", "occurrence"), what = node("div", "occurrence-what");
         const time = node("time", "", when(job.created));
         time.dateTime = new Date(job.created).toISOString();
-        what.append(node("b", "", item), node("span", "", [type, job.kind, userName(L.viewer(job, logs.playback))].filter(Boolean).join(" · ")));
+        what.append(node("b", "", item), node("span", "", [type, job.kind, userName(L.viewer(job, logs.playback)), job.result.lag && delay(job.result.lag)].filter(Boolean).join(" · ")));
         entry.append(what, time);
         list.append(entry);
       }
@@ -459,15 +537,20 @@
       !result.checked ? `Nothing was converted or repackaged in ${span}.` :
       result.checked === 1 ? `No errors in the one conversion or repackaging of ${span}.` :
         `No errors in the ${result.checked} conversions and repackagings of ${span}.`)]);
+    announce();
   }
+  // One decimal says enough, except where it would read 1.0 or 0.0.
+  const delay = ({speed, behind}) => `${speed.toFixed(speed >= .95 || speed < .1 ? 2 : 1)}× speed, ${behind < 90 ? `${Math.round(behind)} s` : `${Math.round(behind / 60)} min`} behind`;
   // Where people connect from: live sessions first, then the log of started sessions.
   async function refreshAddresses() {
     await locked("addresses", async () => {
       try {
         const log = await getJSON("/System/ActivityLog/Entries", {type: "SessionStarted", limit: 500});
         for (const [id, seen] of H.lastAddresses(log && log.Items)) rememberAddress(id, seen.ip, seen.stamp);
-      } catch (_) { /* Keep what is already known; live sessions carry their own address. */ }
+        state.started = Array.isArray(log?.Items) ? log.Items : [];
+      } catch (_) { state.started ??= null; /* Keep what is already known; live sessions carry their own address. */ }
       if (state.users.length) renderUsers();
+      renderHealth();
     });
     await resolveCountries();
   }
@@ -714,6 +797,7 @@
       } catch (error) {
         state.sessions = []; state.sessionsError = apiError(error);
         renderSessions(); setConnection("API unavailable", false);
+        if (state.restart !== "waiting") warn(outage(error));
         // What was read before must not pass for the current state.
         if (!failed && state.restart !== "waiting") { void refreshUsers(); void refreshHealth(); void refreshLogs(); }
       }
@@ -798,9 +882,10 @@
     } catch (_) { /* No systemd: no link. */ }
     renderHealth();
   }
-  async function initialLoad() {
-    if (!window.cockpit || !M || !H || !L || !B || !window.JellyfinConfig) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
-    void findService();
+  // Read the settings and prepare the connection they describe. False when they can't be used: the notice says why.
+  async function connect() {
+    if (state.busy.has("connect")) return false;
+    state.busy.add("connect");
     try {
       // Fail closed even for a privileged Cockpit user if the API-key file is not 0600 root:root.
       // stat reports symlink metadata (no -L), so links also fail this check.
@@ -819,8 +904,11 @@
       let content;
       try { content = await file.read(); } finally { file.close(); }
       if (content === null) throw Error(missing);
-      const parsed = window.JellyfinConfig.settings(window.JellyfinConfig.parseToml(content));
+      const parsed = C.settings(C.parseToml(content));
+      const former = state.config;
       state.config = M.validateConfig(parsed.settings);
+      // Another jail's bans must not pass for this one's.
+      if (former && former.jail !== state.config.jail) state.bans = null;
       // The URL and both security exceptions are validated before any key is sent.
       // Jellyfin's supported MediaBrowser authentication; the API key has
       // already been validated against characters unsafe in HTTP headers.
@@ -839,52 +927,114 @@
       if (state.config.connection.tls && state.config.allow_untrusted_certificates)
         securityNotices.push("Security warning: Jellyfin TLS certificate validation is disabled.");
       setNotice([...parsed.warnings, ...securityNotices].join(" "));
+      return true;
     } catch (error) {
       setConnection("Configuration required", false);
+      // Nothing is known of Jellyfin any more: the page itself says what to correct.
+      warn("");
       // Cockpit's errors have a problem. The others are this page's own: they say what to correct,
       // with a line number or a setting's name, and never repeat what the file contains.
       const problem = error && error.problem, reason = String(error && error.message || "Unknown error.");
       setNotice(problem ? /access-denied|authentication|authorized/.test(problem)
         ? "Administrator access is required to read the Jellyfin configuration." : `Cannot read ${CONFIG} (${problem}).`
         : reason.includes(CONFIG) ? reason : `Check ${CONFIG}: ${reason}`);
-      return;
-    }
+      return false;
+    } finally { state.busy.delete("connect"); }
+  }
+  /* Cockpit loads this page at login, hidden, so that its menu can warn. Until the page is opened, the API key stays
+   * in its file: only the address is read, to ask Jellyfin whether it answers, which needs no key. */
+  const ADDRESS = "^[[:space:]]*(\\[[A-Za-z0-9_.-]+\\]|(url|allow_insecure_connections|allow_untrusted_certificates)[[:space:]]*=.*)";
+  function untilOpened() {
+    return new Promise(resolve => {
+      let opened = false, due = 0;
+      const check = async () => {
+        if (opened || document.hidden || Date.now() < due) return;
+        due = Infinity;
+        const problem = await outside();
+        due = Date.now() + (problem ? RETRY : ELSEWHERE);
+        if (!opened && problem !== null) warn(problem);
+      };
+      const timer = setInterval(check, 60000);
+      const change = () => {
+        if (cockpit.hidden) return;
+        opened = true;
+        clearInterval(timer);
+        cockpit.removeEventListener("visibilitychange", change);
+        resolve();
+      };
+      cockpit.addEventListener("visibilitychange", change);
+      void check();
+    });
+  }
+  // What someone without the key can tell: "" when Jellyfin answers, else what is wrong; null when this page cannot ask.
+  async function outside() {
+    let options, base;
+    try {
+      const lines = await cockpit.spawn(["/usr/bin/grep", "-oE", ADDRESS, CONFIG], {superuser: "require", err: "message"});
+      ({options, base} = M.connection(C.parseToml(lines).server || {}));
+    } catch (_) { return null; }
+    try {
+      const http = cockpit.http(options);
+      await ask(() => http.get(`${base}/health`));
+      return "";
+    } catch (error) { return outage(error, true); }
+  }
+  async function load() {
+    // Without a working connection, the settings may have been corrected since they were read.
+    if ((!state.api || state.sessionsError) && !await connect()) return;
     await refreshAll();
-    const every = (seconds, ...tasks) => {
+    schedule();
+  }
+  function schedule() {
+    if (state.timers.length) return;
+    const every = (seconds, due, ...tasks) => {
       let last = Date.now();
       const run = () => {
-        if (document.hidden) return;
+        /* Cockpit keeps a page loaded after leaving it. Only cockpit.hidden tells: document.hidden is about the browser's
+         * tab. On another page of Cockpit, now and then is enough for the warning in the menu. */
+        if (document.hidden || !due(Date.now() - last)) return;
         last = Date.now();
         for (const task of tasks) void task();
       };
       state.timers.push(setInterval(run, seconds * 1000));
       state.overdue.push(() => { if (Date.now() - last >= seconds * 1000) run(); });
     };
-    every(15, () => { if (!state.silent || Date.now() - state.silent >= RETRY) return refreshSessions(); });
-    every(60, refreshUsers, refreshHealth, refreshLogs, refreshBans);
-    every(300, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
+    // A server that hangs gets time before it is asked again.
+    every(15, age => (!state.silent || Date.now() - state.silent >= RETRY) &&
+      (!cockpit.hidden || age >= (state.sessionsError ? RETRY : ELSEWHERE)), refreshSessions);
+    every(60, age => !cockpit.hidden || age >= ELSEWHERE, refreshUsers, refreshHealth, refreshLogs, refreshBans);
+    every(300, () => !cockpit.hidden, refreshAddresses, refreshCounts, refreshAdded, refreshPlayed);
+    // Back on the page: the sessions, and whatever missed its turn meanwhile.
+    cockpit.addEventListener("visibilitychange", () => {
+      if (cockpit.hidden) return;
+      void refreshSessions();
+      for (const run of state.overdue) run();
+    });
+  }
+  async function initialLoad() {
+    if (!window.cockpit || !M || !H || !L || !B || !C) { setNotice("Cockpit API unavailable."); setConnection("Unavailable", false); return; }
+    // This makes Cockpit reload the page when administrator access is turned on or off.
+    cockpit.permission({admin: true});
+    // Cockpit tells a page that it is hidden right after it connects: by the first answer, this is known.
+    try { await cockpit.user(); } catch (_) { /* Only the wait matters. */ }
+    if (cockpit.hidden) await untilOpened();
+    void findService();
+    await load();
   }
   $("service").addEventListener("click", () => cockpit.jump(`/system/services#/${SERVICE}`, cockpit.transport?.host));
   $("errors-range").addEventListener("change", renderErrors);
   $("played-by").addEventListener("change", () => { state.selectedUser = $("played-by").value; renderLibrary(); });
   $("refresh").addEventListener("click", async () => {
-    if (!state.api) return;
     $("refresh").disabled = true;
     $("refresh").textContent = "Refreshing…";
     try {
-      await refreshAll();
+      await load();
     } catch (error) {
       setNotice(`Refresh failed: ${error?.message || error?.problem || "unknown error"}`);
     } finally {
       $("refresh").disabled = false;
       $("refresh").textContent = "Refresh";
     }
-  });
-  // Back on the tab: the sessions, and whatever missed its turn meanwhile.
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden || !state.api) return;
-    void refreshSessions();
-    for (const run of state.overdue) run();
   });
   window.addEventListener("pagehide", () => { for (const timer of state.timers) clearInterval(timer); });
   userSort.init();

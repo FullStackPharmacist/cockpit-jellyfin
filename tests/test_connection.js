@@ -34,4 +34,10 @@ for (const invalid of ["", "localhost:8096", "ftp://localhost", "https://example
 for (const key of ["allow_insecure_connections", "allow_untrusted_certificates"])
   assert.throws(() => config("https://media.example.com", {[key]: "true"}), /expected true or false/);
 assert.throws(() => validateConfig({port: 8096, api_key}), /Invalid Jellyfin URL/);
+// The same rules without an API key, for the check that sends none.
+const keyless = settings => JSON.parse(JSON.stringify(sandbox.window.JellyfinModel.connection(settings)));
+assert.deepEqual(keyless({url: "https://media.example.com/jellyfin"}), {options: {address: "media.example.com", port: 443, tls: {validate: true}}, base: "/jellyfin"});
+assert.throws(() => keyless({url: "http://192.168.0.30:8096"}), /Remote HTTP requires/);
+assert.throws(() => keyless({url: "http://localhost", allow_insecure_connections: 1}), /expected true or false/);
+assert.throws(() => keyless({}), /URL/);
 console.log("Jellyfin endpoint and TLS security policy checks passed.");

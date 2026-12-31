@@ -71,7 +71,7 @@ assert.deepEqual(plain(H.review({failures: flood}, {ago: stamp => String(now - s
 const times = (n, make) => Array.from({length: n}, (_, i) => make(i));
 const show = {ago: stamp => `${Math.round((now - stamp) / 60000)}m ago`, place: ip => `${ip} (X)`, streams: 2};
 const well = {info: {HasPendingRestart: false}, tasks: [{Name: "New"}, {LastExecutionResult: {Status: "Completed"}}],
-  plugins: [{Status: "Active"}, {Status: "Disabled"}], failures: [], database: {healthy: true, errors: []}, http: []};
+  plugins: [{Status: "Active"}, {Status: "Disabled"}], failures: [], database: {healthy: true, errors: []}, http: [], libraries: []};
 const review = (data, options) => plain(H.review({...well, ...data}, {...show, ...options}));
 const signIns = entries => review({failures: H.failedSignIns(entries, null, users, now)});
 const value = (result, key) => { const check = result.checks.find(c => c.key === key); return `${check.level}: ${check.value}`; };
@@ -79,11 +79,11 @@ const value = (result, key) => { const check = result.checks.find(c => c.key ===
 let result = review({});
 assert.equal(result.issues.length, 0);
 assert.deepEqual(result.checks.map(c => `${c.level}: ${c.value}`),
-  ["ok: Running normally", "ok: Responding", "ok: None", "ok: No failures", "ok: 1 active", "ok: No failures"]);
-assert.deepEqual(result.checks.map(c => c.label), ["Server", "Database", "HTTP errors", "Scheduled tasks", "Plugins", "Sign-ins"]);
-result = review({info: null, tasks: null, plugins: null, failures: null, database: null, http: null});
-assert.deepEqual(result.checks.map(c => c.level), Array(6).fill("unknown"), "never reported as healthy");
-assert.deepEqual(result.checks.map(c => c.value), Array(6).fill("Could not check"));
+  ["ok: Running", "ok: Responding", "ok: None", "ok: No failures", "ok: All reachable", "ok: 1 active", "ok: No failures"]);
+assert.deepEqual(result.checks.map(c => c.label), ["Server", "Database", "HTTP errors", "Scheduled tasks", "Libraries", "Plugins", "Sign-ins"]);
+result = review({info: null, tasks: null, plugins: null, failures: null, database: null, http: null, libraries: null});
+assert.deepEqual(result.checks.map(c => c.level), Array(7).fill("unknown"), "never reported as healthy");
+assert.deepEqual(result.checks.map(c => c.value), Array(7).fill("Could not check"));
 assert.deepEqual(review({database: undefined, http: undefined}).checks.slice(1, 3).map(c => c.value), ["Checking…", "Checking…"]);
 assert.equal(value(review({database: {healthy: null, errors: null}}), "database"), "unknown: Could not check");
 assert.equal(value(review({database: {healthy: null, errors: []}}), "database"), "ok: No errors", "the log alone is enough");
@@ -182,6 +182,79 @@ assert.equal(result.issues[0].detail, "180m ago · Access denied");
 assert.match(result.issues[2].advice, /2 active streams now/);
 assert.equal(value(result, "server"), "warn: Restart needed");
 assert.match(review({info: {HasPendingRestart: true}}, {streams: 0}).issues[0].advice, /Nobody is watching/);
+
+// A sign-in that worked after failures: red from an address new to this person, amber from their own.
+const entered = (name, ip, minutes) => ({name, ip, stamp: now - minutes * 60000});
+const followed = (failures, signedIn, visits = signedIn, options = {}) =>
+  review({failures, signedIn, visits}, options).issues.map(i => [i.level, i.title, i.detail, i.advice]);
+const [mine, other] = ["8.8.8.8", "9.9.9.9"], guesses = tries("Alice", five(mine));
+assert.deepEqual(followed(guesses, [entered("Alice", mine, 5)]), [["bad", "Alice signed in after 5 failed sign-ins",
+  "All from 8.8.8.8 (X), an address Alice had not used before. Signed in 5m ago.",
+  "If it wasn't Alice, change the password in Jellyfin, then disconnect the device under Users."]]);
+assert.deepEqual(followed(guesses, [entered("Alice", mine, 5), entered("Alice", mine, 9000)]), [["warn", "Alice signed in after 5 failed sign-ins",
+  "All from 8.8.8.8 (X), an address Alice has used before. Signed in 5m ago.", "Probably a mistyped password: nothing to do if it was Alice."]]);
+assert.equal(followed(guesses, [entered("Alice", mine, 5)], [entered("Alice", mine, 5), entered("Alice", mine, 9000)])[0][0], "warn", "an app that stayed signed in tells too");
+assert.equal(followed(guesses, [entered("Alice", mine, 5)], [entered("Alice", mine, 5), entered("Al", mine, 9000)])[0][0], "bad", "someone else's visits do not");
+const usual = followed(guesses, []);
+assert.equal(usual[0][1], "5 failed sign-ins for Alice");
+for (const [why, signedIn] of [["before the failures", entered("Alice", mine, 20)], ["after too few of them", entered("Alice", mine, 11.5)],
+  ["from an address that did not fail", entered("Alice", other, 5)], ["as someone else", entered("Al", mine, 5)]]) assert.deepEqual(followed(guesses, [signedIn]), usual, why);
+assert.deepEqual(followed(guesses, [entered("Alice", other, 5)], []), usual, "whatever is known of that address");
+// Their own mistakes explain only the failures from their own address.
+const mixed = [...guesses, ...tries("Alice", five(other))];
+assert.deepEqual(followed(mixed, [entered("Alice", mine, 5), entered("Alice", mine, 9000)]).map(i => i.slice(0, 3)), [
+  ["bad", "5 failed sign-ins for Alice", "All from 9.9.9.9 (X), the last one 10m ago."],
+  ["warn", "Alice signed in after 5 failed sign-ins", "All from 8.8.8.8 (X), an address Alice has used before. Signed in 5m ago."]]);
+assert.deepEqual(followed(mixed, [entered("Alice", other, 5)]).map(i => i.slice(0, 3)), [
+  ["bad", "Alice signed in after 10 failed sign-ins", "Signed in 5m ago from 9.9.9.9 (X), an address Alice had not used before."]], "whichever address it was");
+// A ban comes too late, unlike a disabled account.
+assert.deepEqual(followed(guesses, [entered("Alice", mine, 5)], undefined, own).map(i => [i[0], /The address is banned\.$/.test(i[2])]), [["bad", true]]);
+assert.deepEqual(followed(guesses, [entered("Alice", mine, 5)], undefined, {disabled: name => name === "Alice"}).map(i => [i[0], i[3]]),
+  [["warn", "If it wasn't Alice, change the password before you enable the account again."]]);
+// Several accounts tried from one address, then a way in.
+assert.deepEqual(followed(spray, [entered("Al", mine, 5)]), [["bad", "3 accounts tried from one address, then a sign-in as Al",
+  "3 failed sign-ins from 8.8.8.8 (X). Signed in as Al 5m ago.", "If it wasn't Al, change the password in Jellyfin, then disconnect the device under Users."]]);
+assert.deepEqual(followed(spray, [entered("Al", mine, 5)], undefined, own).map(i => i[0]), ["bad"], "even from an address that is banned now");
+assert.match(followed(spray, [entered("Al", mine, 4), entered("Alice", mine, 5)])[0][1], /then a sign-in as Al, Alice$/);
+for (const signedIn of [entered("Al", mine, 15), entered("Al", other, 5)]) assert.equal(followed(spray, [signedIn])[0][1], "3 accounts tried from one address");
+assert.deepEqual([H.suspicious(guesses), H.suspicious(spray), H.suspicious(guesses.slice(1)), H.suspicious(spray.slice(1)), H.suspicious(undefined)], [true, true, false, false, false]);
+assert.deepEqual(plain(H.visits([started("AB-12", "10.0.0.1", 50), {...started("c", "8.8.8.8", 5), Type: "AuthenticationSucceeded"}, started("d", "none", 1),
+  {...started("e", "8.8.4.4", 1), Type: "SessionEnded"}, null])), [{id: "c", ip: "8.8.8.8", stamp: now - 5 * 60000}, {id: "ab12", ip: "10.0.0.1", stamp: now - 50 * 60000}]);
+assert.deepEqual(plain(H.visits(null)), []);
+
+// Library folders: missing until a scan of all libraries that went to its end no longer leaves them out.
+const scan = (minutes, Status = "Completed") => H.lastScan([{Key: "Other"}, {Key: "RefreshLibrary", LastExecutionResult: {Status, StartTimeUtc: at(minutes)}}]);
+assert.deepEqual(plain(scan(60)), {start: now - 3600000, completed: true});
+assert.equal(H.lastScan([{Key: "RefreshLibrary"}]), null);
+const shelves = [{Name: "Series", Locations: ["/media/series/"], CollectionType: "tvshows", ItemId: "s"},
+  {Name: "Films", Locations: ["/media/films", "/media/more"], CollectionType: "movies", ItemId: "f"}];
+const skipped = (path, minutes) => ({path, stamp: now - minutes * 60000}), gonePaths = (list, last) => plain(H.missingFolders(list, shelves, last)).map(folder => folder.path);
+assert.deepEqual(gonePaths([skipped("/media/series", 59)], scan(60)), ["/media/series"]);
+assert.deepEqual(gonePaths([skipped("/media/series", 800)], scan(60)), [], "back since");
+assert.deepEqual(gonePaths([skipped("/media/series", 800)], scan(60, "Cancelled")), ["/media/series"], "that scan may not have got there");
+assert.deepEqual(gonePaths([skipped("/media/series", 800)], null), ["/media/series"]);
+assert.deepEqual(gonePaths([skipped("/media/old", 59)], scan(60)), [], "no library uses it any more");
+const lost = (minutes, held, ...paths) => H.missingFolders(paths.map(path => skipped(path, minutes)), shelves, null).map(folder => ({...folder, held}));
+result = review({libraries: lost(180, 1264, "/media/series")});
+assert.equal(value(result, "libraries"), "bad: 1 missing");
+assert.deepEqual([result.issues[0].title, result.issues[0].detail, result.issues[0].advice], ["Series: a library folder is empty or unreachable",
+  "The last scan, 180m ago, skipped /media/series. Its 1,264 episodes are still listed, but may not play.",
+  "Check that the disk with this folder is mounted, then scan all libraries again."]);
+assert.match(review({libraries: lost(1, 1, "/media/series")}).issues[0].detail, /Its 1 episode is still listed, but may not play\.$/);
+assert.match(review({libraries: lost(1, null, "/media/series")}).issues[0].detail, /What it held is still listed, but may not play\.$/);
+assert.match(review({libraries: lost(1, 12, "/media/more")}).issues[0].detail, /Some of the library's 12 movies may not play\.$/, "its other folder is there");
+result = review({libraries: lost(2, 12, "/media/series", "/media/films")});
+assert.deepEqual([value(result, "libraries"), result.issues.length, result.issues[0].title, result.issues[0].detail], ["bad: 2 missing", 1, "2 library folders are empty or unreachable",
+  "The last scan, 2m ago, skipped /media/series (Series), /media/films (Films). What they held is still listed, but may not play."]);
+assert.equal(value(review({libraries: undefined}), "libraries"), "unknown: Checking…");
+assert.equal(value(review({unscanned: "No scan yet"}), "libraries"), "unknown: No scan yet", "never reported as reachable");
+assert.equal(value(review({unscanned: "Scan unfinished", libraries: lost(1, 5, "/media/series")}), "libraries"), "bad: 1 missing");
+
+// The menu: silent unless something is red.
+const red = title => ({level: "bad", title}), amber = {level: "warn", title: "Meh"};
+for (const [issues, errors, expected] of [[[], [], ""], [[amber], [amber], ""], [[red("One")], [], "One"], [[], [red("Two")], "Two"],
+  [[red("One"), amber], [], "2 issues"], [[amber], [red("Two")], "1 issue, 1 playback error"], [[], [red("Two"), amber], "2 playback errors"]])
+  assert.equal(H.warning(issues, errors), expected);
 
 // Library rows: songs by album, episodes of a season together.
 const song = (Id, minutes, more = {}) => ({Id, Type: "Audio", Name: `Song ${Id}`, Album: "Night Ferry", AlbumId: "n",

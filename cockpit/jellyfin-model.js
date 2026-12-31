@@ -108,9 +108,10 @@
     if (inputResolution || outputResolution) fields.push({label: "Resolution", value:
       inputResolution && outputResolution ? `${inputResolution} → ${outputResolution}` :
       `${inputResolution || outputResolution}${outputResolution && !inputResolution ? " output" : ""}`});
+    // FFmpeg's own "fps=": the images it converts per second, not the frame rate of the video.
     const fps = Number(transcoding && t.Framerate);
     if (transcoding && t.Framerate != null && Number.isFinite(fps) && fps > 0)
-      fields.push({label: "Output frame rate", value: `${Math.round(fps * 10) / 10} fps`});
+      fields.push({label: "Conversion speed", value: `${Math.round(fps * 10) / 10} fps`});
     if (transcoding && Array.isArray(t.TranscodeReasons) && t.TranscodeReasons.length) {
       const reasons = t.TranscodeReasons.filter(r => typeof r === "string" && r.length < 70).slice(0, 3)
         .map(r => r.replace(/([a-z])([A-Z])/g, "$1 $2")).join(", ");
@@ -170,22 +171,26 @@
     if (url.protocol === "https:") options.tls = {validate: !allowUntrusted};
     return {options, base: url.pathname.replace(/\/$/, "")};
   }
+  // Where to reach Jellyfin, without the API key.
+  function connection(data) {
+    for (const key of ["allow_insecure_connections", "allow_untrusted_certificates"])
+      if (data[key] !== undefined && typeof data[key] !== "boolean")
+        throw Error(`Invalid server.${key}; expected true or false.`);
+    return connectionOptions(data.url, data.allow_insecure_connections === true, data.allow_untrusted_certificates === true);
+  }
   function validateConfig(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid Jellyfin configuration object.");
     if (typeof data.api_key !== "string" || data.api_key.startsWith("REPLACE_") || !/^[a-zA-Z0-9_-]{16,256}$/.test(data.api_key))
       throw Error("Configure a valid Jellyfin API key in /etc/cockpit/cockpit-jellyfin.toml.");
-    for (const key of ["allow_insecure_connections", "allow_untrusted_certificates"])
-      if (data[key] !== undefined && typeof data[key] !== "boolean")
-        throw Error(`Invalid server.${key}; expected true or false.`);
+    const {options, base} = connection(data);
     const allow_insecure_connections = data.allow_insecure_connections === true;
     const allow_untrusted_certificates = data.allow_untrusted_certificates === true;
-    const {options: connection, base} = connectionOptions(data.url, allow_insecure_connections, allow_untrusted_certificates);
     const active = data.active_within_seconds === undefined ? 300 : data.active_within_seconds;
     const limit = data.recent_limit === undefined ? 12 : data.recent_limit;
     if (!Number.isInteger(active) || active < 60 || active > 3600) throw Error("active_within_seconds must be 60–3600.");
     if (!Number.isInteger(limit) || limit < 3 || limit > 30) throw Error("recent_limit must be 3–30.");
-    return {url: data.url, connection, base, allow_insecure_connections, allow_untrusted_certificates,
+    return {url: data.url, connection: options, base, allow_insecure_connections, allow_untrusted_certificates,
       api_key: data.api_key, active_within_seconds: active, recent_limit: limit, jail: data.jail || ""};
   }
-  root.JellyfinModel = Object.freeze({epoch, lastSeen, title, playedRows, addedRows, nowPlaying, currentUserStatus, validateConfig});
+  root.JellyfinModel = Object.freeze({epoch, lastSeen, title, playedRows, addedRows, nowPlaying, currentUserStatus, connection, validateConfig});
 })(window);

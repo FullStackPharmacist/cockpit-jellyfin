@@ -1,6 +1,7 @@
 {
   "version": 1,
   "requires": { "cockpit": "300" },
+  "preload": ["index"],
   "tools": {
     "jellyfin": {
       "label": "Jellyfin",

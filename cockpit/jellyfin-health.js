@@ -102,13 +102,55 @@
       own === ips.length ? (one ? "The address is banned." : "All are banned.") : own ? `${own} of them ${own === 1 ? "is" : "are"} banned.` : "",
       others.length ? `${one ? "Banned" : `${others.length} banned`} by another jail (${jails}).` : ""].filter(Boolean).join(" ")};
   }
+  // Who came from where, from the log of started sessions or of successful sign-ins, the newest first.
+  function visits(entries) {
+    return (entries || []).filter(entry => entry && /^(SessionStarted|AuthenticationSucceeded)$/.test(entry.Type))
+      .map(entry => ({id: sameId(entry.UserId), ip: address(entry.ShortOverview), stamp: epoch(entry.Date)}))
+      .filter(visit => visit.id && visit.ip && visit.stamp).sort((a, b) => b.stamp - a.stamp);
+  }
+  // Whether there are enough failures to look for a sign-in that worked after them.
+  const suspicious = failures => groupBy(failures || [], failure => failure.account).some(group => group.length >= PER_ACCOUNT) ||
+    groupBy(failures || [], failure => failure.ip).some(group => new Set(group.map(failure => failure.account)).size >= ACCOUNTS_PER_ADDRESS);
   // The time of the last of these failures.
   const last = group => group.reduce((latest, failure) => Math.max(latest, failure.stamp), 0);
-  function signInIssues(failures, {ago, place, banned, disabled}) {
+  /* signedIn: the sign-ins that worked, and visits: those and the sessions started, both [{name, ip, stamp}],
+   * the newest first. Empty when they are not known: the failures are then reported alone. */
+  function signInIssues(failures, {ago, place, banned, disabled}, signedIn = [], visits = []) {
+    const until = (group, stamp) => group.filter(failure => failure.stamp <= stamp);
     const issues = [], block = "If you don't recognise the address, block it in your firewall.", wait = "Nothing to do while the ban lasts.";
-    for (const group of groupBy(failures, failure => failure.account)) {
+    for (const all of groupBy(failures, failure => failure.account)) {
+      if (all.length < PER_ACCOUNT) continue;
+      const name = all[0].name;
+      let group = all;
+      const after = name ? signedIn.filter(entry => entry.name === name && all.some(failure => failure.ip === entry.ip) &&
+        until(all, entry.stamp).length >= PER_ACCOUNT) : [];
+      // Known to this person before the first of these failures from it.
+      const familiar = ip => {
+        const start = all.reduce((first, failure) => failure.ip === ip ? Math.min(first, failure.stamp) : first, Infinity);
+        return visits.some(visit => visit.name === name && visit.ip === ip && visit.stamp < start);
+      };
+      const signedInIssue = (entry, failed, known) => {
+        const one = failed.every(failure => failure.ip === entry.ip), off = Boolean(disabled && disabled(name));
+        const address = `${place(entry.ip)}, an address ${name} ${known ? "has" : "had not"} used before`;
+        issues.push({check: "signins", level: known || off ? "warn" : "bad", stamp: entry.stamp, title: `${name} signed in after ${failed.length} failed sign-ins`,
+          detail: [one ? `All from ${address}. Signed in ${ago(entry.stamp)}.` : `Signed in ${ago(entry.stamp)} from ${address}.`,
+            banState(failed, banned).text, off ? "The account is disabled." : ""].filter(Boolean).join(" "),
+          advice: known ? `Probably a mistyped password: nothing to do if it was ${name}.` :
+            off ? `If it wasn't ${name}, change the password before you enable the account again.` :
+              `If it wasn't ${name}, change the password in Jellyfin, then disconnect the device under Users.`});
+      };
+      const stranger = after.find(entry => !familiar(entry.ip));
+      if (stranger) { signedInIssue(stranger, until(all, stranger.stamp), false); continue; }
+      // Someone's own mistakes, from their own address, explain only the failures from there.
+      for (const ip of new Set(after.map(entry => entry.ip))) {
+        const own = all.filter(failure => failure.ip === ip), entry = after.find(entry => entry.ip === ip && until(own, entry.stamp).length >= PER_ACCOUNT);
+        if (!entry) continue;
+        const explained = new Set(until(own, entry.stamp));
+        signedInIssue(entry, [...explained], true);
+        group = group.filter(failure => !explained.has(failure));
+      }
       if (group.length < PER_ACCOUNT) continue;
-      const name = group[0].name, from = [...new Set(group.map(failure => failure.ip).filter(Boolean))];
+      const from = [...new Set(group.map(failure => failure.ip).filter(Boolean))];
       const source = from.length === 1 ? `All from ${place(from[0])}` : from.length ? `From ${from.length} addresses` : "Address unknown";
       const ban = banState(group, banned), off = Boolean(name && disabled && disabled(name));
       issues.push({check: "signins", level: ban.settled || off ? "warn" : "bad", stamp: last(group),
@@ -120,7 +162,16 @@
     for (const group of groupBy(failures, failure => failure.ip)) {
       const accounts = new Set(group.map(failure => failure.account)).size;
       if (accounts < ACCOUNTS_PER_ADDRESS) continue;
-      const ban = banState(group, banned);
+      const ban = banState(group, banned), tried = entry => new Set(until(group, entry.stamp).map(failure => failure.account)).size;
+      const inside = signedIn.filter(entry => entry.ip === group[0].ip && tried(entry) >= ACCOUNTS_PER_ADDRESS);
+      if (inside.length) {
+        const names = [...new Set(inside.map(entry => entry.name || "a deleted account"))], who = names.join(", ");
+        issues.push({check: "signins", level: "bad", stamp: inside[0].stamp, title: `${tried(inside[0])} accounts tried from one address, then a sign-in as ${who}`,
+          detail: [`${count(until(group, inside[0].stamp).length, "failed sign-in")} from ${place(group[0].ip)}. Signed in as ${who} ${ago(inside[0].stamp)}.`, ban.text].filter(Boolean).join(" "),
+          advice: names.length > 1 ? "If it wasn't them, change their passwords in Jellyfin, then disconnect the devices under Users." :
+            `If it wasn't ${who}, change the password in Jellyfin, then disconnect the device under Users.`});
+        continue;
+      }
       issues.push({check: "signins", level: ban.settled ? "warn" : "bad", stamp: last(group),
         title: `${accounts} accounts tried from one address`,
         detail: [`${group.length} failed sign-ins from ${place(group[0].ip)}, the last one ${ago(last(group))}.`, ban.text].filter(Boolean).join(" "),
@@ -180,9 +231,49 @@
           "Often a bug in an app or a plugin: see whether it began after an update, and update the app that sends it."};
     });
   }
-  /* data: {info, tasks, plugins, failures, database: {healthy, errors}, http}, each null when it could not
-   * be read, and failures, database and http undefined while they are still being read. signInLog: false
-   * when the server log was not read.
+  // The last scan of all libraries: {start, completed}, or null when there was none.
+  function lastScan(tasks) {
+    const result = (tasks || []).find(task => task && task.Key === "RefreshLibrary")?.LastExecutionResult;
+    return result && epoch(result.StartTimeUtc) ? {start: epoch(result.StartTimeUtc), completed: result.Status === "Completed"} : null;
+  }
+  /* The library folders that scans found empty or unreachable. skipped: [{path, stamp}], from the server log.
+   * A folder is back once a later scan of all libraries went to its end without leaving it out. */
+  function missingFolders(skipped, libraries, scan) {
+    const clean = path => String(path || "").replace(/(.)[\\/]+$/, "$1"), newest = new Map();
+    for (const {path, stamp} of skipped || [])
+      if (!(scan && scan.completed && stamp < scan.start)) newest.set(clean(path), Math.max(stamp, newest.get(clean(path)) || 0));
+    return [...newest].flatMap(([path, stamp]) => {
+      const library = (libraries || []).find(item => item && Array.isArray(item.Locations) && item.Locations.some(location => clean(location) === path));
+      return library ? [{path, stamp, id: String(library.ItemId || ""), name: String(library.Name || "Unnamed library"), type: String(library.CollectionType || ""), shared: library.Locations.length > 1}] : [];
+    });
+  }
+  // What a library holds: its type in Jellyfin's API, and its name here.
+  const CONTENTS = {movies: ["Movie", "movie"], tvshows: ["Episode", "episode"], music: ["Audio", "track"]};
+  const contents = type => Object.hasOwn(CONTENTS, type) ? CONTENTS[type] : ["", "item"];
+  // One issue for all: a disk that is not mounted often holds several libraries. held: how much a library lists, or null.
+  function libraryIssues(missing, show) {
+    if (!missing.length) return [];
+    const [{path, name, type, held, shared}] = missing, stamp = last(missing);
+    const items = held ? `${held.toLocaleString()} ${contents(type)[1]}${held === 1 ? "" : "s"}` : "";
+    const one = missing.length === 1, still = "still listed, but may not play";
+    return [{check: "libraries", level: "bad", stamp,
+      title: one ? `${name}: a library folder is empty or unreachable` : `${missing.length} library folders are empty or unreachable`,
+      detail: one ? `The last scan, ${show.ago(stamp)}, skipped ${path}. ${!items ? `What it held is ${still}.` :
+        shared ? `Some of the library's ${items} may not play.` : `Its ${items} ${held === 1 ? "is" : "are"} ${still}.`}` :
+        `The last scan, ${show.ago(stamp)}, skipped ${missing.map(folder => `${folder.path} (${folder.name})`).join(", ")}. What they held is ${still}.`,
+      advice: `Check that the disk with ${one ? "this folder" : "these folders"} is mounted, then scan all libraries again.`}];
+  }
+  // What Cockpit's menu and Overview say about this page: nothing, unless something is red.
+  function warning(issues, errors) {
+    const all = [...issues, ...errors];
+    if (!all.some(item => item.level === "bad")) return "";
+    return all.length === 1 ? all[0].title : [issues.length && count(issues.length, "issue"),
+      errors.length && count(errors.length, "playback error")].filter(Boolean).join(", ");
+  }
+  /* data: {info, tasks, plugins, failures, database: {healthy, errors}, http, libraries: the missing folders}, each
+   * null when it could not be read, and failures, database, http and libraries undefined while they are still being
+   * read. signInLog: false when the server log was not read. unscanned: why finding no missing folder proves nothing.
+   * signedIn and visits: see signInIssues.
    * show: {ago(stamp), place(ip), user(id), disabled(name), banned(ip), streams}. Issues come most serious first. */
   function review(data, show) {
     const issues = [], checks = [];
@@ -193,7 +284,8 @@
         value: source ? value(own.length) : source === undefined ? "Checking…" : "Could not check"});
     };
     const database = data.database && (data.database.healthy != null || data.database.errors) ? data.database : data.database && null;
-    if (data.failures) issues.push(...signInIssues(data.failures, show));
+    if (data.failures) issues.push(...signInIssues(data.failures, show, data.signedIn, data.visits));
+    if (data.libraries) issues.push(...libraryIssues(data.libraries, show));
     for (const task of data.tasks || []) {
       const result = task && task.LastExecutionResult;
       if (!result || result.Status !== "Failed") continue;
@@ -214,7 +306,7 @@
         advice: show.streams ? `Restart it when nobody is watching (${count(show.streams, "active stream")} now).` : "Nobody is watching: this is a good time."});
     if (database) issues.push(...databaseIssues(database, show));
     if (data.http) issues.push(...httpIssues(data.http, show));
-    add("server", "Server", data.info, bad => bad ? "Restart needed" : "Running normally");
+    add("server", "Server", data.info, bad => bad ? "Restart needed" : "Running");
     add("database", "Database", database, () => database.healthy === false ? "Not responding" :
       database.errors && database.errors.length ? count(database.errors.length, "error") :
         database.healthy ? "Responding" : "No errors");
@@ -222,6 +314,8 @@
     if (database && database.healthy && !database.errors) Object.assign(checks.at(-1), {level: "unknown", value: "Log not checked"});
     add("http", "HTTP errors", data.http, () => data.http.length ? String(data.http.length) : "None");
     add("tasks", "Scheduled tasks", data.tasks, bad => bad ? `${bad} failed` : "No failures");
+    add("libraries", "Libraries", data.libraries, () => data.libraries.length ? `${data.libraries.length} missing` : "All reachable");
+    if (data.libraries && !data.libraries.length && data.unscanned) Object.assign(checks.at(-1), {level: "unknown", value: data.unscanned});
     add("plugins", "Plugins", data.plugins, bad => bad ? `${bad} not working` :
       `${data.plugins.filter(plugin => plugin && plugin.Status === "Active").length} active`);
     add("signins", "Sign-ins", data.failures, () => data.failures.length ? `${data.failures.length} failed` : "No failures");
@@ -232,5 +326,5 @@
     issues.sort((a, b) => Boolean(a.restart) - Boolean(b.restart) || (rank[a.level] ?? 2) - (rank[b.level] ?? 2));
     return {checks, issues};
   }
-  root.JellyfinHealth = Object.freeze({address, network, country, lastAddresses, failedSignIns, review, last, sameId, count, PER_ACCOUNT});
+  root.JellyfinHealth = Object.freeze({address, network, country, lastAddresses, failedSignIns, visits, suspicious, lastScan, missingFolders, contents, warning, review, last, sameId, count, PER_ACCOUNT});
 })(window);

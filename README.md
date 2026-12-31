@@ -15,7 +15,7 @@ I manage my NAS with Cockpit, and wanted to see there whether Jellyfin needs any
 
 ## How
 
-The page calls Jellyfin's API through Cockpit. There is no background service, so nothing is checked while the page is closed.
+The page calls Jellyfin's API through Cockpit. There is no background service: nothing is checked while Cockpit is closed or behind another browser tab.
 
 | Check | Becomes an issue when |
 |---|---|
@@ -23,12 +23,15 @@ The page calls Jellyfin's API through Cockpit. There is no background service, s
 | Database | Jellyfin's own check fails, or its log has database errors in the last 24 hours |
 | HTTP errors | in 24 hours, the same request failed 3 times, or the same error came back 3 times |
 | Scheduled tasks | a task's last run failed |
+| Libraries | the last scan found a library folder empty or unreachable, such as a disk that isn't mounted, while Jellyfin still lists what it held |
 | Plugins | a plugin malfunctions or isn't supported |
-| Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts. Amber instead of red once the account is disabled or the address banned |
+| Sign-ins | in 24 hours, one account has 5 failures, or one address tries 3 accounts. Amber instead of red once the account is disabled or the address banned. If a sign-in then worked, the page says so: red from an address new to that person, amber from one they used before |
 
-**Playback errors** lists the conversions and repackagings that failed in the past 1, 2 or 3 days, grouped by cause, each with what to do. A cause turns red after 3 failures. It names who was watching only when one person alone played that item. It covers only what Jellyfin converted or repackaged: direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never counted.
+**A warning in Cockpit** appears next to Jellyfin in the menu when something is red, and on the Overview page from Cockpit 375. After you log in to Cockpit and until you open the Jellyfin page, it only tells whether Jellyfin answers: this needs no API key. Once you have opened the page, it covers everything the page checks. While you are on another page of Cockpit, it is updated every ten minutes.
 
-The database, HTTP, sign-in and playback checks read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
+**Playback errors** lists the conversions and repackagings that failed in the past 1, 2 or 3 days, grouped by cause, each with what to do. It also lists those that worked but were too slow: they fell at least 15 seconds behind, so playback had to stop and wait. A cause turns red after 3 times. It names who was watching only when one person alone played that item. It covers only what Jellyfin converted or repackaged: direct play happens on the device, so its errors don't reach the server. Stopping or skipping is never counted.
+
+The database, HTTP, library, sign-in and playback checks read Jellyfin's own logs through its API, so no file access is needed and a Jellyfin on another machine works too. A log is read once, and again only if it changes. If a server log is over 20 MB or in a format the page doesn't know, the page says it could not be checked. Jellyfin deletes old logs after the number of days set in its logging settings.
 
 If Jellyfin stops answering, the page says so within a minute, then tries again every two minutes. **Refresh** tries at once.
 
@@ -45,7 +48,7 @@ To start or stop Jellyfin or read its logs, the **Service** button opens it in C
 
 Limits:
 
-- It needs a Jellyfin API key, which has full administrator rights. The key is stored in a file only root can read, and is held in your browser's memory while the page is open.
+- It needs a Jellyfin API key, which has full administrator rights. The key is stored in a file only root can read. Your browser gets it when you open the Jellyfin page, not when you log in to Cockpit, and holds it in memory until you close or reload Cockpit.
 - Only Cockpit users with administrator access can use the page.
 - Jellyfin keeps only the last play of each item, so "Recently played" isn't a full history.
 - Bans are read from fail2ban (0.11.1 or later) on the machine Cockpit manages, not from another proxy or firewall.
@@ -106,7 +109,7 @@ To show fail2ban's bans, add your own jail's name:
 jail = "jellyfin"
 ```
 
-Then open Jellyfin in Cockpit's menu. The page reports invalid settings.
+Then open Jellyfin in Cockpit's menu. The page reports invalid settings: correct the file, then press **Refresh**.
 
 Optional:
 
